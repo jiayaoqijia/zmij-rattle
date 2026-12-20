@@ -1,0 +1,16 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What holds each time a loop of the crate starts over.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌<◌, ◌^◌
+from Rattle.zmij.crate.given use digits-pad-given
+from Rattle.zmij.specs.Steps use IsPadded
+
+abbrev pub digits-pad {𝓁} : digits-pad-given {𝓁, _}
+digits-pad = record {
+  loop-padded = λ now. IsPadded now.args.digits now.args.place now.padded now.last × (now.padded < 10 ^ 17);
+  loop-padded-measure = λ now. 10 ^ 17 - now.padded;
+}

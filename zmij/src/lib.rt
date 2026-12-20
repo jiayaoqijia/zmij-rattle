@@ -1,0 +1,158 @@
+// Copyright 2026 The zmij-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The shortest text of a float that is read back as the same float, with a proof.
+//!
+//! The interface and the text are those of the Rust crate `zmij`. Nothing here panics, reads outside an array or
+//! overflows, and everything ends.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod digits;
+mod table;
+mod text;
+
+use core::str;
+
+ghost { from RattleIeee.Float use Format };
+ghost { from Rattle.core.specs.Numbers.Bits use of_f32 as bits_of_f32 };
+ghost { from Rattle.core.specs.Numbers.F64 use to_bits as bits_of_f64 };
+ghost { from Rattle.zmij.specs.Steps use Found, IsDecoded, IsFloat, IsReady };
+
+/// Room for the text of one float.
+#[derive(Clone, Copy)]
+pub struct Buffer {
+    bytes: [u8; 48],
+}
+
+impl Buffer {
+    #[inline]
+    pub const fn new() -> Buffer {
+        Buffer { bytes: [0; 48] }
+    }
+
+    /// The text of the float, which lies in this buffer. It is `NaN`, `inf` or `-inf` if the float isn't finite.
+    #[inline]
+    pub fn format<F: Float>(&mut self, float: F) -> &str
+        ensures { result.now ≡ specs.text F-Float.layout (F-Float.bits float) }
+    {
+        match float.special() {
+            Some(text) => text,
+            None => self.format_finite(float),
+        }
+    }
+
+    /// The same without a test for the floats that aren't finite. It gives those the text of some number.
+    #[inline]
+    pub fn format_finite<F: Float>(&mut self, float: F) -> &str
+        ensures finite {
+            specs.is_finite F-Float.layout (F-Float.bits float) ≡ true
+            → result.now ≡ specs.text F-Float.layout (F-Float.bits float)
+        }
+        ensures number { specs.IsNumber F-Float.layout result.now }
+    {
+        let end = float.write(&mut self.bytes);
+        let whole: &[u8] = &self.bytes;
+        unsafe { str::from_utf8_unchecked(whole.split_at(end).0) }
+    }
+}
+
+impl Default for Buffer {
+    #[inline]
+    fn default() -> Buffer {
+        Buffer::new()
+    }
+}
+
+/// `f32` and `f64`. Any other type that implements this has to prove the same of its texts.
+pub trait Float: Copy {
+    ghost layout: { Format };
+    ghost bits: { Self → ℕ };
+
+    /// The text of a float that isn't finite.
+    fn special(self) -> Option<&'static str>
+        ensures {
+            elim result [
+              | Some it ↦ it.now ≡ specs.text layout (bits self)
+              | None ↦ specs.is_finite layout (bits self) ≡ true
+            ]
+        };
+
+    /// Writes the text at the start of the buffer, and returns where it ends.
+    fn write(self, out: &mut [u8; 48]) -> usize
+        ensures finite {
+            specs.is_finite layout (bits self) ≡ true → take result out.new ≡ specs.text layout (bits self)
+        }
+        ensures number { specs.IsNumber layout (take result out.new) }
+        ensures few { result ≤ 48 };
+}
+
+impl Float for f64 {
+    ghost layout = { specs.binary64 };
+    ghost bits = { bits_of_f64 };
+
+    #[inline]
+    fn special(self) -> Option<&'static str> {
+        let bits = self.to_bits();
+        if (bits >> 52) & 0x7ff != 0x7ff {
+            return None;
+        }
+        Some(if bits & 0xf_ffff_ffff_ffff != 0 { "NaN" } else if bits >> 63 == 1 { "-inf" } else { "inf" })
+    }
+
+    fn write(self, out: &mut [u8; 48]) -> usize {
+        let bits = self.to_bits();
+        let (is_negative, field, fraction) = (bits >> 63 == 1, (bits >> 52) & 0x7ff, bits & 0xf_ffff_ffff_ffff);
+        if field == 0 && fraction == 0 {
+            return text::write_zero(out, is_negative);
+        }
+        let (m, twos) = if field == 0 { (fraction, 0) } else { (fraction + 0x10_0000_0000_0000, field - 1) };
+        let is_narrow = fraction == 0 && field > 1;
+        prove! { IsFloat m is_narrow twos × IsDecoded specs.binary64 (bits_of_f64 self) m is_narrow twos };
+        let (digits, place) = match digits::find(m, is_narrow, twos) {
+            Some(found) => found,
+            None => digits::exact64(self, m, is_narrow, twos),
+        };
+        prove! {
+            IsReady digits place
+            × (specs.is_finite specs.binary64 (bits_of_f64 self) ≡ true → Found m is_narrow twos digits place)
+        };
+        text::write_digits(out, is_negative, digits, place, 294, 314)
+    }
+}
+
+impl Float for f32 {
+    ghost layout = { specs.binary32 };
+    ghost bits = { bits_of_f32 };
+
+    #[inline]
+    fn special(self) -> Option<&'static str> {
+        let bits = self.to_bits();
+        if (bits >> 23) & 0xff != 0xff {
+            return None;
+        }
+        Some(if bits & 0x7f_ffff != 0 { "NaN" } else if bits >> 31 == 1 { "-inf" } else { "inf" })
+    }
+
+    fn write(self, out: &mut [u8; 48]) -> usize {
+        let bits = self.to_bits() as u64;
+        let (is_negative, field, fraction) = (bits >> 31 == 1, (bits >> 23) & 0xff, bits & 0x7f_ffff);
+        if field == 0 && fraction == 0 {
+            return text::write_zero(out, is_negative);
+        }
+        let (m, twos) = if field == 0 { (fraction, 925) } else { (fraction + 0x80_0000, field + 924) };
+        let is_narrow = fraction == 0 && field > 1;
+        prove! { IsFloat m is_narrow twos × IsDecoded specs.binary32 (bits_of_f32 self) m is_narrow twos };
+        let (digits, place) = match digits::find(m, is_narrow, twos) {
+            // At most 9 digits, which get 8 zeros at once.
+            Some((digits, place)) => (digits * 100_000_000, place + 8),
+            None => digits::exact32(self, m, is_narrow, twos),
+        };
+        prove! {
+            IsReady digits place
+            × (specs.is_finite specs.binary32 (bits_of_f32 self) ≡ true → Found m is_narrow twos digits place)
+        };
+        text::write_digits(out, is_negative, digits, place, 297, 315)
+    }
+}

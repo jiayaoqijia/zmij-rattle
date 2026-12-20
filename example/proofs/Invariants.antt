@@ -1,0 +1,17 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.example.crate.given use row-given
+from Rattle.example.specs use rest_of_row, row as row_of
+from std.Bool use cond
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub row {𝓁} : row-given {𝓁, _}
+row = record {
+  loop-value = λ now.
+      now.out ++ cond now.is_first (row_of now.value-iterator) (rest_of_row now.value-iterator) ≡ row_of now.values.now;
+}

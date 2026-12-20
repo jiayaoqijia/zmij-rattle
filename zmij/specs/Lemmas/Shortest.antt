@@ -1,0 +1,247 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Why the digits of `specs.shortest` are the shortest ones. The definition says only where they end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use digit, digits_within, of_natural
+from Rattle.core.specs.Numbers.FloatDigits use first_passing, first_place, halfway_above, halfway_below
+from Rattle.zmij.specs use
+    digits_of, exponent, is_finite, is_narrow, least_at, most_at, nearest_at, scale, shortest, significand, unit
+from Rattle.zmij.specs.Lemmas.Near use in_range, longer, of_range, place_after, scale_pos, shorter, ten_pos, two_pos
+from Rattle.zmij.specs.Steps use Inside
+from RattleIeee.Arithmetic use closest
+from RattleIeee.Float use Format, binary32, binary64
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
+from native.Nat use le_trans, mul-le-mul_right, mul-pos, pow-add, pow-le-pow_right, pow-suc
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- How far the float is from n, whose last digit is at this place, in steps of 1 / unit of that digit.
+abbrev pub distance : (m twos place n : ℕ) → ℕ
+distance m twos place n = (4 * m * scale twos place - n * unit) + (n * unit - 4 * m * scale twos place)
+
+-- The digits read back as the float. No number that does so ends at an earlier place, and none has fewer digits. Among
+-- those that end at the same place, these digits are the closest to the float. If another is as close, they are even.
+pub record IsShortest (m : ℕ) (is_narrow : Bool) (twos digits place : ℕ) : Type 0 where
+  pub reads_back : Inside m is_narrow twos place digits
+  pub earliest : (q n : ℕ) → Inside m is_narrow twos q n → place ≤ q
+  pub fewest : (q n : ℕ) → Inside m is_narrow twos q n → length (of_natural digits) ≤ length (of_natural n)
+  pub nearest : (n : ℕ) → Inside m is_narrow twos place n → distance m twos place digits ≤ distance m twos place n
+  pub even : (n : ℕ)
+      → Inside m is_narrow twos place n
+      → distance m twos place digits ≡ distance m twos place n
+      → (digits ≡ n) ⊎ (digits % 2 ≡ 0)
+
+-- ---- How many digits a number has
+
+-- The number of digits of n, if there is fuel enough to write them.
+pub sized : (fuel n : ℕ)
+    → n ≤ fuel
+    → let size = length (digits_within fuel n) in (n < 10 ^ size) × (0 < size) × (0 < n → 10 ^ (size - 1) ≤ n)
+sized zero n few = (omega only few, omega only, omega only few)
+sized (suc fuel) n few =
+    let cases : (n < 10) ⊎ (10 ≤ n) = omega only in
+    elim cases [
+      | inl small ↦
+          let test : ltb n 10 ≡ true = grind_qf only small in
+          rw test (omega only small, omega only, λ some. omega only some)
+      | inr large ↦
+          let test : ltb n 10 ≡ false = grind_qf only large in
+          let front = digits_within fuel (n / 10) in
+          let it = sized fuel (n / 10) (omega only (few, large)) in
+          let one : length (front ++ [ digit (n % 10) ]) ≡ suc (length front) = length-append front _ ∙ omega only in
+          let tens : 10 ^ length front
+            ≡ 10 ^ (length front - 1) * 10 = ap (λ k. 10 ^ k) {x = length front} {y = suc (length front - 1)}
+              (omega only it.1) ∙ pow-suc 10 (length front - 1) in
+          let more : 10 ^ suc (length front) ≡ 10 ^ length front * 10 = pow-suc 10 (length front) in
+          let same : 10 ^ (suc (length front) - 1) ≡ 10 ^ length front =
+            ap (λ k. 10 ^ k) {x = suc (length front) - 1} {y = length front} (omega only) in
+          rw (test, one) (omega only (it.0, more), omega only, λ _. omega only (same, tens, it.2 (omega only large)))
+    ]
+
+tests : (a b : ℕ) → a ≤ b → leb a b ≡ true
+tests a b = grind_qf
+
+tested : (a b : ℕ) → leb a b ≡ true → a ≤ b
+tested a b = grind_qf
+
+-- ---- The first place that has a number
+
+first_found : (count : ℕ) (test : ℕ → Bool) (start q : ℕ)
+    → start ≤ q
+    → q < start + count
+    → test q ≡ true
+    → let place = first_passing count test start in
+      (test place ≡ true) × ((r : ℕ) → start ≤ r → r < place → test r ≡ false)
+first_found zero _ _ _ from below _ = absurd (omega only (from, below))
+first_found (suc count) test start q from below passes =
+    let cases : (start ≡ q) ⊎ (start < q) = omega only from in
+    go (test start) refl (elim cases [
+      | inl same ↦ λ here. absurd (cc only (here, passes, ap test same))
+      | inr later ↦ λ _. first_found count test (start + 1) q (omega only later) (omega only below) passes
+    ])
+  where
+    go : (here : Bool)
+        → test start ≡ here
+        → (here ≡ false
+            → let place = first_passing count test (start + 1) in
+              (test place ≡ true) × ((r : ℕ) → start + 1 ≤ r → r < place → test r ≡ false))
+        → let place = cond here start (first_passing count test (start + 1)) in
+          (test place ≡ true) × ((r : ℕ) → start ≤ r → r < place → test r ≡ false)
+    go true here _ = (here, λ r late early. absurd (omega only (late, early)))
+    go false here rest =
+        let it = rest refl in
+        (it.0, λ r late early.
+          let split : (start ≡ r) ⊎ (start + 1 ≤ r) = omega only late in
+          elim split [ | inl is ↦ ap test (sym is) ∙ here | inr after ↦ it.1 r after early ])
+
+-- ---- The closest whole number
+
+abbrev far : (a n : ℕ) → ℕ
+far a n = (a - n * unit) + (n * unit - a)
+
+-- The quotient, or one more if the rest is more than a half, or if it is a half and the quotient is odd.
+closest_cases : (a : ℕ)
+    → let q = a / unit in
+      let r = a % unit in
+      ((r * 2 < unit) × (closest a unit ≡ q))
+      ⊎ ((r * 2 ≡ unit) × (closest a unit ≡ q + q % 2))
+      ⊎ ((unit < r * 2) × (closest a unit ≡ q + 1))
+closest_cases a =
+    let cases : (a % unit * 2 < unit) ⊎ (a % unit * 2 ≡ unit) ⊎ (unit < a % unit * 2) = omega only in
+    elim cases [
+      | inl less ↦ inl (less, grind_qf only less)
+      | inr (inl half) ↦ inr (inl (half, grind_qf only half))
+      | inr (inr more) ↦ inr (inr (more, grind_qf only more))
+    ]
+
+nearest_whole : (a n : ℕ)
+    → (far a (closest a unit) ≤ far a n)
+      × (far a (closest a unit) ≡ far a n → (closest a unit ≡ n) ⊎ (closest a unit % 2 ≡ 0))
+nearest_whole a n = elim (closest_cases a) [
+  | inl low ↦ omega only low
+  | inr (inl tie) ↦ omega only tie
+  | inr (inr high) ↦ omega only high
+]
+
+-- ---- The laws
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos : ℕ) (some : 0 < m) (small : m < 2 ^ 53) (few : twos < 2047) where
+  abbrev first : ℕ
+  first = first_place m is_narrow twos
+
+  has : (place : ℕ) → Bool
+  has place = leb (least_at m is_narrow twos place) (most_at m is_narrow twos place)
+
+  between : {place low n high : ℕ}
+      → Inside m is_narrow twos place low
+      → Inside m is_narrow twos place high
+      → low ≤ n
+      → n ≤ high
+      → Inside m is_narrow twos place n
+  between one other from to = 
+      of_range m is_narrow twos (omega only (from, (in_range m is_narrow twos one).0))
+        (omega only (to, (in_range m is_narrow twos other).1))
+
+  -- At place 1399 the interval is wide.
+  wide : least_at m is_narrow twos 1399 ≤ most_at m is_narrow twos 1399
+  wide =
+      let apart : halfway_below m is_narrow + 3 ≤ halfway_above m = grind_qf only some in
+      let large : 10 ^ 1399 ≤ scale twos 1399 = mul-le-mul_right (10 ^ 1399) (two_pos twos) in
+      omega only (large, mul-le-mul_right (scale twos 1399) apart)
+
+  first_is : (Inside m is_narrow twos first (least_at m is_narrow twos first))
+      × ((q n : ℕ) → Inside m is_narrow twos q n → first ≤ q)
+  unfolding has first_place
+  first_is =
+      let it = first_found 1400 has 0 1399 (omega only) (omega only) (tests _ _ wide) in
+      (of_range m is_narrow twos (omega only) (tested _ _ it.0), λ q n other.
+        let cases : (first ≤ q) ⊎ (q < first) = omega only in
+        elim cases [
+          | inl fine ↦ fine
+          | inr early ↦
+              let none = it.1 q (omega only) early in
+              let some = in_range m is_narrow twos other in
+              let test : has q ≡ true = tests _ _ (le_trans some.0 some.1) in
+              absurd (cc only (none, test))
+        ])
+
+  nearest_inside : Inside m is_narrow twos first (nearest_at m is_narrow twos first)
+  nearest_inside =
+      let it = in_range m is_narrow twos first_is.0 in
+      of_range m is_narrow twos (omega only it) (omega only it)
+
+  fewest_digits : (q n : ℕ)
+      → Inside m is_narrow twos q n
+      → length (of_natural (nearest_at m is_narrow twos first)) ≤ length (of_natural n)
+  fewest_digits q n it =
+      let digits = nearest_at m is_narrow twos first in
+      let size = length (of_natural digits) in
+      let ours = sized digits digits (omega only) in
+      let theirs = sized n n (omega only) in
+      let place_le : first ≤ q = first_is.1 q n it in
+      let cases : (size ≤ length (of_natural n)) ⊎ (length (of_natural n) < size) = omega only in
+      elim cases [
+        | inl fine ↦ fine
+        | inr less ↦
+            let k = q - first in
+            let place_is : q ≡ first + k = omega only place_le in
+            let lo_pos : 0 < halfway_below m is_narrow = grind_qf only some in
+            let pos : 0 < digits = omega only (nearest_inside.from, mul-pos lo_pos (scale_pos twos first)) in
+            let power = 10 ^ (size - 1) in
+            let below : power ≤ digits = ours.2 pos in
+            let above : 10 ^ length (of_natural n) ≤ power =
+              pow-le-pow_right {n = 10} (omega only) {i = length (of_natural n)} {j = size - 1} (omega only less) in
+            let late : size - 1 < first =
+              place_after m is_narrow twos first digits (size - 1) small few nearest_inside below in
+            let one = subst (λ at. Inside m is_narrow twos at n) place_is it in
+            let round : Inside m is_narrow twos (first + k) (power * 10 ^ k) =
+              between one (longer m is_narrow twos k nearest_inside)
+                (omega only (theirs.0, above, mul-le-mul_right power (ten_pos k)))
+                (mul-le-mul_right (10 ^ k) below) in
+            let tens : power ≡ 10 ^ (size - 2) * 10 ^ 1 =
+              ap (λ e. 10 ^ e) {x = size - 1} {y = size - 2 + 1} (omega only (less, theirs.1))
+                ∙ pow-add 10 (size - 2) 1 in
+            let back : first ≡ first - 1 + 1 = omega only late in
+            let earlier =
+              shorter m is_narrow twos {place = first - 1} {n = 10 ^ (size - 2)} 1
+                (subst (λ at. Inside m is_narrow twos at (10 ^ (size - 2) * 10 ^ 1)) back
+                  (subst (Inside m is_narrow twos first) tens (shorter m is_narrow twos k round))) in
+            absurd (omega only (late, first_is.1 (first - 1) _ earlier))
+      ]
+
+  pub shortest_is : let it = shortest m is_narrow twos in IsShortest m is_narrow twos it.0 it.1
+  unfolding shortest
+  shortest_is =
+      let test : eqb m 0 ≡ false = grind_qf only some in
+      rw test record {
+        reads_back = nearest_inside;
+        earliest = first_is.1;
+        fewest = fewest_digits;
+        nearest = λ n it. omega only ((nearest_whole (4 * m * scale twos first) n).0, in_range m is_narrow twos it);
+        even = λ n it same. omega only (nearest_whole (4 * m * scale twos first) n, in_range m is_narrow twos it, same);
+      }
+
+-- ---- The two formats
+
+pub significand_small : (format : Format) (bits : ℕ) → significand format bits < 2 ^ 53
+significand_small binary32 _ = grind_qf only
+significand_small binary64 _ = grind_qf only
+
+pub exponent_small : (format : Format) (bits : ℕ) → is_finite format bits ≡ true → exponent format bits < 2047
+exponent_small binary32 _ finite = grind_qf only finite
+exponent_small binary64 _ finite = grind_qf only finite
+
+-- What the text of a finite float is made of, unless the float is 0.
+pub digits_shortest : (format : Format) (bits : ℕ)
+    → is_finite format bits ≡ true
+    → 0 < significand format bits
+    → let it = digits_of format bits in
+      IsShortest (significand format bits) (is_narrow format bits) (exponent format bits) it.0 it.1
+digits_shortest format bits finite some =
+    shortest_is (significand format bits) (is_narrow format bits) (exponent format bits) some
+      (significand_small format bits) (exponent_small format bits finite)

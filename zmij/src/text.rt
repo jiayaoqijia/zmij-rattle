@@ -1,0 +1,240 @@
+// Copyright 2026 The zmij-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! From 17 digits to the text of a float. The bytes are written 16 at a time, so some stand past the end of the text.
+
+use crate::digits::pad;
+use core::simd::prelude::*;
+use core::simd::ToBytes;
+
+ghost { from Rattle.core.specs.Numbers.Decimal use digit, of_natural };
+ghost { from Rattle.core.specs.Numbers.FloatDigits use last_digits };
+ghost { from Rattle.zmij.specs.Steps use IsReady, IsSize };
+ghost { from native.List use get_or, replicate };
+
+/// The bytes 0 to 15, and then bytes that are no index.
+static SLIDE: [u8; 32] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, //
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+];
+
+#[inline(always)]
+fn put(out: &mut [u8; 48], at: usize, bytes: u8x16)
+    requires { at ≤ 32 }
+    ensures { out.new ≡ take at out.old ++ bytes ++ drop (at + 16) out.old }
+{
+    bytes.copy_to_slice(out.as_mut_slice().split_at_mut(at).1);
+}
+
+/// The last 16 digits of `front * 10^8 + back`. Each step splits its lanes in two, with the last digits first, and the
+/// bytes are turned round at the end. The factors are a little more than 1 / 10000, 1 / 100 and 1 / 10.
+#[inline(always)]
+fn digits16(front: u64, back: u64) -> u8x16
+    requires { (front < 10 ^ 8) × (back < 10 ^ 8) }
+    ensures { result ≡ last_digits 16 (front * 10 ^ 8 + back) }
+{
+    let eights = u64x2::from_array([back, front]);
+    let high = (eights * u64x2::splat(3_518_437_209)) >> u64x2::splat(45);
+    let fours = u32x4::from_le_bytes((eights + high * u64x2::splat(0x1_0000_0000 - 10_000)).to_le_bytes());
+    let high = ((fours & u32x4::splat(0x3fff)) * u32x4::splat(5243)) >> u32x4::splat(19);
+    let twos = u16x8::from_le_bytes((fours + high * u32x4::splat(0x1_0000 - 100)).to_le_bytes());
+    let high = (twos * u16x8::splat(103)) >> u16x8::splat(10);
+    let ones = (twos + high * u16x8::splat(0x100 - 10) + u16x8::splat(0x3030)).to_le_bytes();
+    ones.swizzle_dyn(u8x16::from_array([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]))
+}
+
+/// How many of the digits are left without the zeros at the end.
+#[inline(always)]
+fn count_digits(digits: u8x16) -> usize
+    ensures few { result ≤ 16 }
+    ensures zeros { (i : ℕ) → result ≤ i → i < 16 → get_or digits i 48 ≡ 48 }
+    ensures last { 0 < result → ¬ get_or digits (result - 1) 48 ≡ 48 }
+{
+    64 - digits.simd_ne(u8x16::splat(48)).to_bitmask().leading_zeros() as usize
+}
+
+/// The digits of a whole number, and then how many there are.
+#[inline(always)]
+fn size_of(size: u64) -> [u8; 4]
+    requires { size ≤ 325 }
+    ensures { IsSize size result }
+{
+    SIZES[size as usize]
+}
+
+/// Digits with the point after the first `whole + 1`.
+#[inline(always)]
+fn write_large(out: &mut [u8; 48], at: usize, lead: u8, digits: u8x16, count: usize, whole: usize) -> usize
+    requires { (at ≤ 1) × (count ≤ 16) × (whole ≤ 15) }
+    ensures {
+        take result out.new
+          ≡ take at out.old ++ take (whole + 1) (lead ∷ digits)
+            ++ 46 ∷ cond (leb count whole) [ 48 ] (take (count - whole) (drop whole digits))
+    }
+    ensures few { result ≤ 48 }
+{
+    out[at] = lead;
+    put(out, at + 1, digits);
+    out[at + 1 + whole] = b'.';
+    if count <= whole {
+        out[at + 2 + whole] = b'0';
+        return at + 3 + whole;
+    }
+    let slid = digits.swizzle_dyn(u8x16::from_slice(SLIDE.as_slice().split_at(whole).1));
+    put(out, at + 2 + whole, slid);
+    at + 2 + count
+}
+
+/// Digits with the first one at this place after the point.
+#[inline(always)]
+fn write_small(out: &mut [u8; 48], at: usize, lead: u8, digits: u8x16, count: usize, place: usize) -> usize
+    requires { (at ≤ 1) × (count ≤ 16) × (1 ≤ place) × (place ≤ 6) }
+    ensures {
+        take result out.new
+          ≡ take at out.old ++ 48 ∷ 46 ∷ replicate (place - 1) 48 ++ lead ∷ take count digits
+    }
+    ensures few { result ≤ 48 }
+{
+    put(out, at, u8x16::from_array(*b"0.00000000000000"));
+    out[at + 1 + place] = lead;
+    put(out, at + 2 + place, digits);
+    at + 2 + place + count
+}
+
+/// Digits with the point after the first one, and an exponent.
+#[inline(always)]
+fn write_exponent(out: &mut [u8; 48], at: usize, lead: u8, digits: u8x16, count: usize, first: u64) -> usize
+    requires { (at ≤ 1) × (count ≤ 16) × (first ≤ 634) }
+    ensures { take result out.new ≡ take at out.old ++ specs.with_exponent (lead ∷ take count digits) first }
+    ensures few { result ≤ 48 }
+{
+    out[at] = lead;
+    out[at + 1] = b'.';
+    put(out, at + 2, digits);
+    let end = if count == 0 { at + 1 } else { at + 2 + count };
+    out[end] = b'e';
+    let (sign, size) = if first <= 309 { (b'+', 309 - first) } else { (b'-', first - 309) };
+    out[end + 1] = sign;
+    let [x, y, z, length] = size_of(size);
+    out[end + 2] = x;
+    out[end + 3] = y;
+    out[end + 4] = z;
+    end + 2 + length as usize
+}
+
+/// `0.0`
+#[inline(always)]
+pub(crate) fn write_zero(out: &mut [u8; 48], is_negative: bool) -> usize
+    ensures { take result out.new ≡ cond is_negative [ 45 ] [] ++ [ 48, 46, 48 ] }
+    ensures few { result ≤ 48 }
+{
+    out[0] = b'-';
+    let at = is_negative as usize;
+    put(out, at, u8x16::from_array(*b"0.00000000000000"));
+    at + 3
+}
+
+/// The text of these digits without the zeros at the end, if the last one is at this place. It has no exponent if the
+/// place of the first one is between `from` and `to`.
+#[inline(always)]
+pub(crate) fn write_digits(out: &mut [u8; 48], is_negative: bool, digits: u64, place: u64, from: u64, to: u64) -> usize
+    requires { IsReady digits place }
+    requires plain { (294 ≤ from) × (to ≤ 315) }
+    ensures {
+        (n zeros : ℕ)
+        → n * 10 ^ zeros ≡ digits
+        → 0 < n % 10
+        → let first = place - zeros + 1 - length (of_natural n) in
+          take result out.new
+            ≡ cond is_negative [ 45 ] [] ++ specs.number_as (leb from first && leb first to) n (place - zeros)
+    }
+    ensures few { result ≤ 48 }
+{
+    let (padded, last) = pad(digits, place);
+    let first = last - 16;
+    write(out, is_negative, padded, first, first >= from && first <= to)
+}
+
+/// The text of the 17 digits without the zeros at the end. The first one is at the place `first`.
+#[inline(always)]
+fn write(out: &mut [u8; 48], is_negative: bool, padded: u64, first: u64, is_plain: bool) -> usize
+    requires { (10 ^ 16 ≤ padded) × (padded < 10 ^ 17) × (first ≤ 634) }
+    requires plain { is_plain ≡ true → (294 ≤ first) × (first ≤ 315) }
+    ensures {
+        (digits zeros : ℕ)
+        → digits * 10 ^ zeros ≡ padded
+        → 0 < digits % 10
+        → take result out.new ≡ cond is_negative [ 45 ] [] ++ specs.number_as is_plain digits (first + 16 - zeros)
+    }
+    ensures few { result ≤ 48 }
+{
+    out[0] = b'-';
+    let at = is_negative as usize;
+    let top = padded / 100_000_000;
+    let lead = top / 100_000_000;
+    let digits = digits16(top - lead * 100_000_000, padded - top * 100_000_000);
+    let count = count_digits(digits);
+    let lead = 48 + lead as u8;
+    if !is_plain {
+        return write_exponent(out, at, lead, digits, count, first);
+    }
+    if first <= 309 {
+        return write_large(out, at, lead, digits, count, (309 - first) as usize);
+    }
+    write_small(out, at, lead, digits, count, (first - 309) as usize)
+}
+
+static SIZES: [[u8; 4]; 326] = [
+    [48, 0, 0, 1], [49, 0, 0, 1], [50, 0, 0, 1], [51, 0, 0, 1], [52, 0, 0, 1], [53, 0, 0, 1], [54, 0, 0, 1],
+    [55, 0, 0, 1], [56, 0, 0, 1], [57, 0, 0, 1], [49, 48, 0, 2], [49, 49, 0, 2], [49, 50, 0, 2], [49, 51, 0, 2],
+    [49, 52, 0, 2], [49, 53, 0, 2], [49, 54, 0, 2], [49, 55, 0, 2], [49, 56, 0, 2], [49, 57, 0, 2], [50, 48, 0, 2],
+    [50, 49, 0, 2], [50, 50, 0, 2], [50, 51, 0, 2], [50, 52, 0, 2], [50, 53, 0, 2], [50, 54, 0, 2], [50, 55, 0, 2],
+    [50, 56, 0, 2], [50, 57, 0, 2], [51, 48, 0, 2], [51, 49, 0, 2], [51, 50, 0, 2], [51, 51, 0, 2], [51, 52, 0, 2],
+    [51, 53, 0, 2], [51, 54, 0, 2], [51, 55, 0, 2], [51, 56, 0, 2], [51, 57, 0, 2], [52, 48, 0, 2], [52, 49, 0, 2],
+    [52, 50, 0, 2], [52, 51, 0, 2], [52, 52, 0, 2], [52, 53, 0, 2], [52, 54, 0, 2], [52, 55, 0, 2], [52, 56, 0, 2],
+    [52, 57, 0, 2], [53, 48, 0, 2], [53, 49, 0, 2], [53, 50, 0, 2], [53, 51, 0, 2], [53, 52, 0, 2], [53, 53, 0, 2],
+    [53, 54, 0, 2], [53, 55, 0, 2], [53, 56, 0, 2], [53, 57, 0, 2], [54, 48, 0, 2], [54, 49, 0, 2], [54, 50, 0, 2],
+    [54, 51, 0, 2], [54, 52, 0, 2], [54, 53, 0, 2], [54, 54, 0, 2], [54, 55, 0, 2], [54, 56, 0, 2], [54, 57, 0, 2],
+    [55, 48, 0, 2], [55, 49, 0, 2], [55, 50, 0, 2], [55, 51, 0, 2], [55, 52, 0, 2], [55, 53, 0, 2], [55, 54, 0, 2],
+    [55, 55, 0, 2], [55, 56, 0, 2], [55, 57, 0, 2], [56, 48, 0, 2], [56, 49, 0, 2], [56, 50, 0, 2], [56, 51, 0, 2],
+    [56, 52, 0, 2], [56, 53, 0, 2], [56, 54, 0, 2], [56, 55, 0, 2], [56, 56, 0, 2], [56, 57, 0, 2], [57, 48, 0, 2],
+    [57, 49, 0, 2], [57, 50, 0, 2], [57, 51, 0, 2], [57, 52, 0, 2], [57, 53, 0, 2], [57, 54, 0, 2], [57, 55, 0, 2],
+    [57, 56, 0, 2], [57, 57, 0, 2], [49, 48, 48, 3], [49, 48, 49, 3], [49, 48, 50, 3], [49, 48, 51, 3], [49, 48, 52, 3],
+    [49, 48, 53, 3], [49, 48, 54, 3], [49, 48, 55, 3], [49, 48, 56, 3], [49, 48, 57, 3], [49, 49, 48, 3],
+    [49, 49, 49, 3], [49, 49, 50, 3], [49, 49, 51, 3], [49, 49, 52, 3], [49, 49, 53, 3], [49, 49, 54, 3],
+    [49, 49, 55, 3], [49, 49, 56, 3], [49, 49, 57, 3], [49, 50, 48, 3], [49, 50, 49, 3], [49, 50, 50, 3],
+    [49, 50, 51, 3], [49, 50, 52, 3], [49, 50, 53, 3], [49, 50, 54, 3], [49, 50, 55, 3], [49, 50, 56, 3],
+    [49, 50, 57, 3], [49, 51, 48, 3], [49, 51, 49, 3], [49, 51, 50, 3], [49, 51, 51, 3], [49, 51, 52, 3],
+    [49, 51, 53, 3], [49, 51, 54, 3], [49, 51, 55, 3], [49, 51, 56, 3], [49, 51, 57, 3], [49, 52, 48, 3],
+    [49, 52, 49, 3], [49, 52, 50, 3], [49, 52, 51, 3], [49, 52, 52, 3], [49, 52, 53, 3], [49, 52, 54, 3],
+    [49, 52, 55, 3], [49, 52, 56, 3], [49, 52, 57, 3], [49, 53, 48, 3], [49, 53, 49, 3], [49, 53, 50, 3],
+    [49, 53, 51, 3], [49, 53, 52, 3], [49, 53, 53, 3], [49, 53, 54, 3], [49, 53, 55, 3], [49, 53, 56, 3],
+    [49, 53, 57, 3], [49, 54, 48, 3], [49, 54, 49, 3], [49, 54, 50, 3], [49, 54, 51, 3], [49, 54, 52, 3],
+    [49, 54, 53, 3], [49, 54, 54, 3], [49, 54, 55, 3], [49, 54, 56, 3], [49, 54, 57, 3], [49, 55, 48, 3],
+    [49, 55, 49, 3], [49, 55, 50, 3], [49, 55, 51, 3], [49, 55, 52, 3], [49, 55, 53, 3], [49, 55, 54, 3],
+    [49, 55, 55, 3], [49, 55, 56, 3], [49, 55, 57, 3], [49, 56, 48, 3], [49, 56, 49, 3], [49, 56, 50, 3],
+    [49, 56, 51, 3], [49, 56, 52, 3], [49, 56, 53, 3], [49, 56, 54, 3], [49, 56, 55, 3], [49, 56, 56, 3],
+    [49, 56, 57, 3], [49, 57, 48, 3], [49, 57, 49, 3], [49, 57, 50, 3], [49, 57, 51, 3], [49, 57, 52, 3],
+    [49, 57, 53, 3], [49, 57, 54, 3], [49, 57, 55, 3], [49, 57, 56, 3], [49, 57, 57, 3], [50, 48, 48, 3],
+    [50, 48, 49, 3], [50, 48, 50, 3], [50, 48, 51, 3], [50, 48, 52, 3], [50, 48, 53, 3], [50, 48, 54, 3],
+    [50, 48, 55, 3], [50, 48, 56, 3], [50, 48, 57, 3], [50, 49, 48, 3], [50, 49, 49, 3], [50, 49, 50, 3],
+    [50, 49, 51, 3], [50, 49, 52, 3], [50, 49, 53, 3], [50, 49, 54, 3], [50, 49, 55, 3], [50, 49, 56, 3],
+    [50, 49, 57, 3], [50, 50, 48, 3], [50, 50, 49, 3], [50, 50, 50, 3], [50, 50, 51, 3], [50, 50, 52, 3],
+    [50, 50, 53, 3], [50, 50, 54, 3], [50, 50, 55, 3], [50, 50, 56, 3], [50, 50, 57, 3], [50, 51, 48, 3],
+    [50, 51, 49, 3], [50, 51, 50, 3], [50, 51, 51, 3], [50, 51, 52, 3], [50, 51, 53, 3], [50, 51, 54, 3],
+    [50, 51, 55, 3], [50, 51, 56, 3], [50, 51, 57, 3], [50, 52, 48, 3], [50, 52, 49, 3], [50, 52, 50, 3],
+    [50, 52, 51, 3], [50, 52, 52, 3], [50, 52, 53, 3], [50, 52, 54, 3], [50, 52, 55, 3], [50, 52, 56, 3],
+    [50, 52, 57, 3], [50, 53, 48, 3], [50, 53, 49, 3], [50, 53, 50, 3], [50, 53, 51, 3], [50, 53, 52, 3],
+    [50, 53, 53, 3], [50, 53, 54, 3], [50, 53, 55, 3], [50, 53, 56, 3], [50, 53, 57, 3], [50, 54, 48, 3],
+    [50, 54, 49, 3], [50, 54, 50, 3], [50, 54, 51, 3], [50, 54, 52, 3], [50, 54, 53, 3], [50, 54, 54, 3],
+    [50, 54, 55, 3], [50, 54, 56, 3], [50, 54, 57, 3], [50, 55, 48, 3], [50, 55, 49, 3], [50, 55, 50, 3],
+    [50, 55, 51, 3], [50, 55, 52, 3], [50, 55, 53, 3], [50, 55, 54, 3], [50, 55, 55, 3], [50, 55, 56, 3],
+    [50, 55, 57, 3], [50, 56, 48, 3], [50, 56, 49, 3], [50, 56, 50, 3], [50, 56, 51, 3], [50, 56, 52, 3],
+    [50, 56, 53, 3], [50, 56, 54, 3], [50, 56, 55, 3], [50, 56, 56, 3], [50, 56, 57, 3], [50, 57, 48, 3],
+    [50, 57, 49, 3], [50, 57, 50, 3], [50, 57, 51, 3], [50, 57, 52, 3], [50, 57, 53, 3], [50, 57, 54, 3],
+    [50, 57, 55, 3], [50, 57, 56, 3], [50, 57, 57, 3], [51, 48, 48, 3], [51, 48, 49, 3], [51, 48, 50, 3],
+    [51, 48, 51, 3], [51, 48, 52, 3], [51, 48, 53, 3], [51, 48, 54, 3], [51, 48, 55, 3], [51, 48, 56, 3],
+    [51, 48, 57, 3], [51, 49, 48, 3], [51, 49, 49, 3], [51, 49, 50, 3], [51, 49, 51, 3], [51, 49, 52, 3],
+    [51, 49, 53, 3], [51, 49, 54, 3], [51, 49, 55, 3], [51, 49, 56, 3], [51, 49, 57, 3], [51, 50, 48, 3],
+    [51, 50, 49, 3], [51, 50, 50, 3], [51, 50, 51, 3], [51, 50, 52, 3], [51, 50, 53, 3],
+];

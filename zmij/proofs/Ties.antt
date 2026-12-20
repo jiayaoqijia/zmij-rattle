@@ -1,0 +1,450 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The library's shortest digits differ from these only where the float lies halfway between two numbers of its last
+-- place. Then the library takes the greater one, and this crate the even one.
+
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.core.specs.Numbers.FloatDigits
+from Rattle.core.specs.Numbers.FloatDigits use first_passing, first_place, halfway_above, halfway_below
+from Rattle.zmij.specs.Lemmas.Near use
+    in_range, of_range, place_after, scale_later, scale_pos, shorter, ten_pos, two_pos
+from Rattle.zmij.specs use least_at, most_at, nearest_at, scale, shortest, unit
+from Rattle.zmij.specs.Steps use Found, Inside, IsFloat, IsLate, IsPlaceOf
+from RattleIeee.Arithmetic use closest
+from native.Bool use eqb, leb, leb-eq-true_iff
+from native.Nat use
+    div-add-mod', eq_of_mul-eq-mul_right, le_of_mul-le-mul_right, mul-le-mul, mul-le-mul_left, mul-le-mul_right,
+    mul-pos, one-le-pow, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Odd and even
+
+odd_fives : (j : ℕ) → 5 ^ j % 2 ≡ 1
+odd_fives zero = refl
+odd_fives (suc j) = omega only (odd_fives j)
+
+odd_times : (a b : ℕ) → a % 2 ≡ 1 → b % 2 ≡ 1 → a * b % 2 ≡ 1
+odd_times a b one other =
+    let first : a ≡ a / 2 * 2 + 1 = omega only one in
+    let product : a * b ≡ a / 2 * b * 2 + b = omega only (ap (λ x. x * b) first) in
+    omega only (product, other)
+
+tens_are : (j : ℕ) → 10 ^ j ≡ 5 ^ j * 2 ^ j
+tens_are zero = refl
+tens_are (suc j) = omega only (tens_are j)
+
+no_more : (a b i j : ℕ) → a % 2 ≡ 1 → a * 2 ^ i ≡ b * 2 ^ j → j ≤ i
+no_more a b i j odd same =
+    let cases : (j ≤ i) ⊎ (i < j) = omega only in
+    elim cases [
+      | inl fine ↦ fine
+      | inr less ↦
+          let gap = j - suc i in
+          let sum : j ≡ gap + 1 + i = omega only less in
+          let split : 2 ^ j ≡ 2 ^ gap * 2 * 2 ^ i =
+            ap (λ e. 2 ^ e) sum ∙ pow-add 2 (gap + 1) i ∙ ap (λ x. x * 2 ^ i) (pow-add 2 gap 1) in
+          let even : a ≡ b * 2 ^ gap * 2 =
+            eq_of_mul-eq-mul_right (2 ^ i) (two_pos i) a (b * 2 ^ gap * 2) (omega only (same, ap (λ x. b * x) split)) in
+          absurd (omega only (odd, even))
+    ]
+
+-- An odd number times a power of two is one in only one way.
+pub same_power : (a b i j : ℕ) → a % 2 ≡ 1 → b % 2 ≡ 1 → a * 2 ^ i ≡ b * 2 ^ j → i ≡ j
+same_power a b i j one other same =
+    omega only (no_more a b i j one same, no_more b a j i other (sym same))
+
+-- ---- The library's search
+
+stops : (count : ℕ) (test : ℕ → Bool) (start q : ℕ)
+    → start ≤ q
+    → q < start + count
+    → test q ≡ true
+    → let found = first_passing count test start in
+      (test found ≡ true) × (found ≤ q) × ((r : ℕ) → start ≤ r → r < found → test r ≡ false)
+stops zero _ _ _ from below _ = absurd (omega only (from, below))
+stops (suc count) test start q from below passes =
+    go (test start) refl (λ after. stops count test (start + 1) q after (omega only below) passes)
+  where
+    Stops : (found : ℕ) → Type 0
+    Stops found = (test found ≡ true) × (found ≤ q) × ((r : ℕ) → start ≤ r → r < found → test r ≡ false)
+
+    go : (first : Bool)
+        → test start ≡ first
+        → (start + 1 ≤ q
+          → let found = first_passing count test (start + 1) in
+            (test found ≡ true) × (found ≤ q) × ((r : ℕ) → start + 1 ≤ r → r < found → test r ≡ false))
+        → let found = cond first start (first_passing count test (start + 1)) in
+          (test found ≡ true) × (found ≤ q) × ((r : ℕ) → start ≤ r → r < found → test r ≡ false)
+    go true is_here _ = (is_here, from, λ r low high. absurd (omega only (low, high)))
+    go false not_here rest =
+        let cases : (start ≡ q) ⊎ (start < q) = omega only from in
+        elim cases [
+          | inl here ↦ absurd (cc only (ap test here, passes, not_here))
+          | inr later ↦
+              let it = rest (omega only later) in
+              (it.0, it.1, λ r low high.
+                let places : (start ≡ r) ⊎ (start < r) = omega only low in
+                elim places [
+                  | inl same ↦ sym (ap test same) ∙ not_here
+                  | inr after ↦ it.2 r (omega only after) high
+                ])
+        ]
+
+-- ---- The first place
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos : ℕ) where
+  abbrev first : ℕ
+  first = first_place m is_narrow twos
+
+  -- The points are 3 or 4 quarters apart.
+  apart : 0 < m → halfway_below m is_narrow + cond is_narrow 3 4 ≡ halfway_above m
+  apart some = grind_qf only some
+
+  some_late : 0 < m → least_at m is_narrow twos 1399 ≤ most_at m is_narrow twos 1399
+  some_late some =
+      let wide : unit + 2 ≤ 3 * scale twos 1399 = omega only (mul-le-mul_right (10 ^ 1399) (two_pos twos)) in
+      let three : halfway_below m is_narrow + 3 ≤ halfway_above m = grind_qf only some in
+      omega only (wide, mul-le-mul_right (scale twos 1399) three)
+
+  pub first_is : 0 < m
+      → (least_at m is_narrow twos first ≤ most_at m is_narrow twos first)
+        × (first < 1400)
+        × ((q c : ℕ) → q < first → ¬ Inside m is_narrow twos q c)
+  unfolding first_place
+  first_is some =
+      let it =
+        stops 1400 (λ q. leb (least_at m is_narrow twos q) (most_at m is_narrow twos q)) 0 1399
+          (omega only) (omega only)
+          ((leb-eq-true_iff _ _).1 (some_late some)) in
+      ((leb-eq-true_iff _ _).0 it.0, omega only it.1,
+        λ q c less other.
+          let range = in_range m is_narrow twos other in
+          let passes =
+            (leb-eq-true_iff (least_at m is_narrow twos q) (most_at m is_narrow twos q)).1 (omega only range) in
+          cc only (passes, it.2 q (omega only) less))
+
+  -- The digits at the first place don't end in 0, and they aren't many.
+  pub at_first : (d : ℕ)
+      → 0 < m
+      → m < 2 ^ 53
+      → twos < 2047
+      → Inside m is_narrow twos first d
+      → (0 < first) × (0 < d % 10) × ((is_narrow ≡ true → m ≤ 2 ^ 52) → d < 10 ^ 17)
+  at_first d some small few it =
+      let none = (first_is some).2 in
+      let d_pos : 0 < d =
+        let low : 0 < halfway_below m is_narrow * scale twos first =
+          mul-pos (grind_qf only some) (scale_pos twos first) in
+        omega only (low, it.from) in
+      let later : 0 < first = place_after m is_narrow twos first d 0 small few it (omega only d_pos) in
+      let before = first - 1 in
+      let next : before + 1 ≡ first = omega only later in
+      let no_tens : (c : ℕ) → ¬ Inside m is_narrow twos first (c * 10 ^ 1) =
+        λ c other. none before c
+          (omega only later) (shorter m is_narrow twos {place = before} {n = c} 1 (rw next other)) in
+      let ends : 0 < d % 10 =
+        let cases : (0 < d % 10) ⊎ (d ≡ d / 10 * 10 ^ 1) = omega only in
+        elim cases [ inl fine ↦ fine | inr empty ↦ absurd (no_tens (d / 10) (rw empty at it)) ] in
+      let s = scale twos first in
+      let close : cond is_narrow 3 4 * s < 10 * unit + 2 =
+        let cases : (cond is_narrow 3 4 * s < 10 * unit + 2) ⊎ (10 * unit + 2 ≤ cond is_narrow 3 4 * s) = omega only in
+        elim cases [
+          | inl fine ↦ fine
+          | inr wide ↦
+              let n = (halfway_below m is_narrow * s + m % 2 + (10 * unit - 1)) / (10 * unit) in
+              let ends_at = ap (λ x. x * s) (apart some) in
+              absurd (no_tens n (record { from = omega only; to = omega only (wide, ends_at) }))
+        ] in
+      (later, ends, λ narrow. small_digits is_narrow narrow close)
+    where
+      small_digits : (way : Bool) → (way ≡ true → m ≤ 2 ^ 52) → cond way 3 4 * scale twos first < 10 * unit + 2
+            → d < 10 ^ 17
+      small_digits false _ close =
+          let most = mul-le-mul {n₁ = halfway_above m} {m₁ = 4 * scale twos first} {n₂ = 2 ^ 55} {m₂ = 10 * unit + 1}
+            (omega only small) (omega only close) in
+          omega only (it.to, most)
+      small_digits true narrow close =
+          let most = mul-le-mul {n₁ = halfway_above m} {m₁ = 3 * scale twos first} {n₂ = 2 ^ 54 + 2} {m₂ = 10 * unit
+            + 1} (omega only (narrow refl)) (omega only close) in
+          omega only (it.to, most)
+
+-- ---- Ties
+
+-- Twice the float is an odd number of digits.
+abbrev pub IsTie : (m twos place : ℕ) → Type 0
+IsTie m twos place = 4 * m * scale twos place % unit * 2 ≡ unit
+
+-- `zeros` is the number of zero bits at the end of m.
+pub tie_is : (m twos place zeros : ℕ)
+    → 309 ≤ place
+    → m % 2 ^ zeros ≡ 0
+    → m / 2 ^ zeros % 2 ≡ 1
+    → ((twos + place + zeros ≡ 1382) → IsTie m twos place) × (IsTie m twos place → twos + place + zeros ≡ 1382)
+tie_is m twos place zeros late whole odd =
+    let y = 4 * m * scale twos place in
+    let j = place - 309 in
+    let part = m / 2 ^ zeros in
+    let a = part * 5 ^ j in
+    let a_odd : a % 2 ≡ 1 = odd_times part (5 ^ j) odd (odd_fives j) in
+    let m_is : part * 2 ^ zeros ≡ m = omega only (whole, div-add-mod' m (2 ^ zeros)) in
+    let total = twos + place + zeros - 309 + 3 in
+    let tens : 10 ^ place ≡ 5 ^ j * 2 ^ j * 10 ^ 309 =
+      ap (λ e. 10 ^ e) {x = place} {y = j + 309} (omega only late) ∙ pow-add 10 j 309
+          ∙ ap (λ x. x * 10 ^ 309) (tens_are j) in
+    let halves : 2 ^ total ≡ 2 ^ zeros * 2 ^ 3 * 2 ^ twos * 2 ^ j =
+      ap (λ e. 2 ^ e) {x = total} {y = zeros + 3 + twos + j} (omega only late)
+      ∙ rw (pow-add 2 (zeros + 3 + twos) j, pow-add 2 (zeros + 3) twos, pow-add 2 zeros 3) refl in
+    let twice : 2 * y ≡ a * 2 ^ total * 10 ^ 309 =
+      omega only (ap (λ x. x * 8 * 2 ^ twos * 10 ^ place) m_is, ap (λ x. part * 2 ^ zeros * 8 * 2 ^ twos * x) tens,
+        ap (λ x. part * 5 ^ j * 10 ^ 309 * x) halves) in
+    (λ sum.
+        let power : 2 ^ total ≡ 2 ^ 1076 = ap (λ e. 2 ^ e) {x = total} {y = 1076} (omega only (sum, late)) in
+        let value : 2 * y ≡ a * unit = omega only (twice, ap (λ x. a * x * 10 ^ 309) power) in
+        let half : a ≡ a / 2 * 2 + 1 = omega only a_odd in
+        let parts : 2 * y ≡ (a / 2 * 2 + 1) * unit = omega only (value, ap (λ x. x * unit) half) in
+        omega only parts,
+      λ tie.
+        let q = y / unit in
+        let value : 2 * y ≡ (2 * q + 1) * unit = omega only (tie, div-add-mod' y unit) in
+        let same : a * 2 ^ total ≡ (2 * q + 1) * 2 ^ 1076 =
+          eq_of_mul-eq-mul_right (10 ^ 309) (ten_pos 309) _ _ (omega only (twice, value)) in
+        omega only (same_power a (2 * q + 1) total 1076 a_odd (omega only) same, late))
+
+-- An earlier place has no tie, because the float would be too far away from both numbers.
+no_tie_early : (m : ℕ) (is_narrow : Bool) (twos place d : ℕ)
+    → 0 < m
+    → place < 309
+    → Inside m is_narrow twos place d
+    → ¬ IsTie m twos place
+no_tie_early m is_narrow twos place d some early it tie =
+    let s = scale twos place in
+    let y = 4 * m * s in
+    let q = y / unit in
+    let value : 2 * y ≡ (2 * q + 1) * unit = omega only (tie, div-add-mod' y unit) in
+    let from : y ≤ halfway_below m is_narrow * s + 2 * s =
+      let four : 4 * m ≤ halfway_below m is_narrow + 2 = grind_qf only some in
+      omega only (mul-le-mul_right s four) in
+    let wide : unit ≤ 4 * s =
+      let cases : (d ≤ q) ⊎ (q + 1 ≤ d) = omega only in
+      elim cases [
+        | inl low ↦ omega only (value, from, it.from, mul-le-mul_right unit low)
+        | inr high ↦ omega only (value, it.to, mul-le-mul_right unit high)
+      ] in
+    let i = 309 - place in
+    let tens : 10 ^ 309 ≡ 5 ^ i * 2 ^ i * 10 ^ place =
+      ap (λ e. 10 ^ e) {x = 309} {y = i + place} (omega only early) ∙ pow-add 10 i place
+          ∙ ap (λ x. x * 10 ^ place) (tens_are i) in
+    let sum : 2 ^ (1076 + i) ≡ 2 ^ 1076 * 2 ^ i = pow-add 2 1076 i in
+    let more : 2 ^ (1076 + i) ≤ 2 ^ (twos + 2) =
+      let fives : 1 * (2 ^ 1076 * 2 ^ i * 10 ^ place) ≤ 5 ^ i * (2 ^ 1076 * 2 ^ i * 10 ^ place) =
+        mul-le-mul_right _ (one-le-pow i 5 (omega only)) in
+      le_of_mul-le-mul_right {m = 2 ^ (1076 + i)} {n = 2 ^ (twos + 2)}
+        (omega only (wide, fives, ap (λ x. 2 ^ 1076 * x) tens, ap (λ x. x * 10 ^ place) sum,
+          ap (λ x. x * 10 ^ place) (pow-add 2 twos 2))) (ten_pos place) in
+    let far : 1076 + i ≤ twos + 2 =
+      let cases : (1076 + i ≤ twos + 2) ⊎ (twos + 2 + 1 ≤ 1076 + i) = omega only in
+      elim cases [
+        | inl fine ↦ fine
+        | inr less ↦
+            let double : 2 ^ (twos + 2 + 1) ≡ 2 ^ (twos + 2) * 2 = pow-add 2 (twos + 2) 1 in
+            absurd (omega only (more, double, two_pos (twos + 2), pow-le-pow_right {n = 2} (omega only) less))
+      ] in
+    let same : (2 * q + 1) * 5 ^ i * 2 ^ (1076 + i) ≡ m * 2 ^ (twos + 3) =
+      eq_of_mul-eq-mul_right (10 ^ place) (ten_pos place) _ _
+        (omega only (value, ap (λ x. (2 * q + 1) * 2 ^ 1076 * x) tens,
+          ap (λ x. (2 * q + 1) * 5 ^ i * x * 10 ^ place) sum,
+          ap (λ x. m * x * 10 ^ place) (pow-add 2 twos 3))) in
+    let one : (2 * q + 1) * 5 ^ i % 2 ≡ 1 = odd_times (2 * q + 1) (5 ^ i) (omega only) (odd_fives i) in
+    omega only (far, no_more _ m (1076 + i) (twos + 3) one same)
+
+-- How the two round y / unit to a whole number.
+rounds : (y : ℕ)
+    → let q = y / unit in
+      (y % unit * 2 < unit → (closest y unit ≡ q) × ((2 * y + unit) / (2 * unit) ≡ q))
+      × (y % unit * 2 ≡ unit → (closest y unit ≡ q + q % 2) × ((2 * y + unit) / (2 * unit) ≡ q + 1))
+      × (unit < y % unit * 2 → (closest y unit ≡ q + 1) × ((2 * y + unit) / (2 * unit) ≡ q + 1))
+rounds y =
+    ((λ h. (grind_qf only h, omega only h)), (λ h. (grind_qf only h, omega only h)),
+        (λ h. (grind_qf only h, omega only h)))
+
+-- What has to be taken off the library's digits. It is 1 at a tie, if they are odd and the even number is inside.
+abbrev pub IsLowered : (m : ℕ) (is_narrow : Bool) (twos place d : ℕ) (lowers : Bool) → Type 0
+IsLowered m is_narrow twos place d lowers =
+    (lowers ≡ true → IsTie m twos place × (d % 2 ≡ 1) × (is_narrow ≡ true → unit ≤ 2 * scale twos place))
+    × (lowers ≡ false → 309 ≤ place → IsTie m twos place → d % 2 ≡ 1
+          → (is_narrow ≡ true) × (2 * scale twos place < unit))
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos place : ℕ) (m_pos : 0 < m) where
+  abbrev s : ℕ
+  s = scale twos place
+
+  abbrev y : ℕ
+  y = 4 * m * s
+
+  abbrev lo : ℕ
+  lo = least_at m is_narrow twos place
+
+  abbrev hi : ℕ
+  hi = most_at m is_narrow twos place
+
+  low_end : halfway_below m is_narrow * s + cond is_narrow 1 2 * s ≡ y
+  low_end =
+      let four : halfway_below m is_narrow + cond is_narrow 1 2 ≡ 4 * m = grind_qf only m_pos in
+      omega only (ap (λ x. x * s) four)
+
+  -- At a tie the greater number is always inside, and the smaller one if the point below is far enough away.
+  greater_fits : lo ≤ hi → y % unit * 2 ≡ unit → (lo ≤ y / unit + 1) × (y / unit + 1 ≤ hi)
+  greater_fits some tie = each is_narrow low_end some
+    where
+      each : (way : Bool)
+          → halfway_below m way * s + cond way 1 2 * s ≡ y
+          → least_at m way twos place ≤ most_at m way twos place
+          → (least_at m way twos place ≤ y / unit + 1) × (y / unit + 1 ≤ most_at m way twos place)
+      each true end fits = (omega only (end, tie, fits), omega only (end, tie, fits))
+      each false end fits = (omega only (end, tie, fits), omega only (end, tie, fits))
+
+  smaller_fits : lo ≤ hi → y % unit * 2 ≡ unit → (is_narrow ≡ true → (m % 2 ≡ 0) × (unit ≤ 2 * s)) → lo ≤ y / unit
+  smaller_fits some tie far = each is_narrow low_end some far
+    where
+      each : (way : Bool)
+          → halfway_below m way * s + cond way 1 2 * s ≡ y
+          → least_at m way twos place ≤ most_at m way twos place
+          → (way ≡ true → (m % 2 ≡ 0) × (unit ≤ 2 * s))
+          → least_at m way twos place ≤ y / unit
+      each true end fits wide = omega only (end, tie, (wide refl).0, (wide refl).1)
+      each false end fits _ = omega only (end, tie, fits)
+
+  smaller_misses : is_narrow ≡ true → 2 * s < unit → y % unit * 2 ≡ unit → y / unit < lo
+  smaller_misses way near tie = each is_narrow way low_end
+    where
+      each : (way : Bool)
+          → way ≡ true
+          → halfway_below m way * s + cond way 1 2 * s ≡ y
+          → y / unit < least_at m way twos place
+      each true _ end = omega only (end, near, tie)
+      each false never _ = absurd (cc only never)
+
+  evened : (d : ℕ) (lowers : Bool)
+      → lo ≤ hi
+      → (is_narrow ≡ true → m % 2 ≡ 0)
+      → FloatDigits.nearest_at m is_narrow twos place ≡ d
+      → (IsTie m twos place → 309 ≤ place)
+      → IsLowered m is_narrow twos place d lowers
+      → nearest_at m is_narrow twos place ≡ cond lowers (d - 1) d
+  evened d lowers some even is late choice =
+      let way = rounds y in
+      let round = (2 * y + unit) / (2 * unit) in
+      let library : max lo (min hi round) ≡ d =
+        ap (λ x. max lo (min hi ((x + unit) / (2 * unit)))) {x = 2 * y} {y = 8 * m * scale twos place} (omega only)
+          ∙ is in
+      let cases : (y % unit * 2 < unit) ⊎ ((y % unit * 2 ≡ unit) ⊎ (unit < y % unit * 2)) = omega only in
+      elim cases [
+        | inl less ↦
+            untied lowers (λ lowered. omega only (less, (choice.0 lowered).0))
+              (ap (λ x. max lo (min hi x)) ((way.0 less).0 ∙ sym (way.0 less).1) ∙ library)
+        | inr others ↦ elim others [
+            | inr more ↦
+                untied lowers (λ lowered. omega only (more, (choice.0 lowered).0))
+                  (ap (λ x. max lo (min hi x)) ((way.2 more).0 ∙ sym (way.2 more).1) ∙ library)
+            | inl tie ↦
+                ap (λ x. max lo (min hi x)) (way.1 tie).0
+                ∙ tied lowers choice tie
+                  (greater_fits some tie) (sym (ap (λ x. max lo (min hi x)) (way.1 tie).1) ∙ library)
+          ]
+      ]
+    where
+      untied : (lowers : Bool) → ¬ lowers ≡ true → {found : ℕ} → found ≡ d → found ≡ cond lowers (d - 1) d
+      untied true never _ = absurd (never refl)
+      untied false _ same = same
+
+      tied : (lowers : Bool)
+          → IsLowered m is_narrow twos place d lowers
+          → y % unit * 2 ≡ unit
+          → (lo ≤ y / unit + 1) × (y / unit + 1 ≤ hi)
+          → max lo (min hi (y / unit + 1)) ≡ d
+          → max lo (min hi (y / unit + y / unit % 2)) ≡ cond lowers (d - 1) d
+      tied true choice tie greater library =
+          let it = choice.0 refl in
+          let smaller = smaller_fits some tie λ narrow. (even narrow, it.2 narrow) in
+          omega only (it.1, greater, library, smaller)
+      tied false choice tie greater library =
+          let cases : (d % 2 ≡ 0) ⊎ (d % 2 ≡ 1) = omega only in
+          elim cases [
+            | inl fine ↦ omega only (fine, greater, library)
+            | inr odd ↦
+                let it = choice.1 refl (late tie) tie odd in
+                omega only (smaller_misses it.0 it.1 tie, odd, greater, library)
+          ]
+
+-- A float that is narrow on one side: the other way to see how far away the point below is.
+pub narrow_fits : (twos place p : ℕ)
+    → 0 < twos
+    → IsPlaceOf (twos - 1) p
+    → (p ≤ place → unit ≤ 2 * scale twos place) × (place < p → 2 * scale twos place < unit)
+narrow_fits twos place p some at =
+    let double : 2 ^ twos ≡ 2 ^ (twos - 1) * 2 =
+      ap (λ e. 2 ^ e) {x = twos} {y = twos - 1 + 1} (omega only some) ∙ pow-add 2 (twos - 1) 1 in
+    let same : 2 * scale twos p ≡ 4 * scale (twos - 1) p = omega only (ap (λ x. 2 * x * 10 ^ p) double) in
+    (λ later.
+        let k = place - p in
+        let finer : scale twos place ≡ scale twos p * 10 ^ k =
+          ap (λ e. scale twos e) {x = place} {y = p + k} (omega only later) ∙ scale_later twos p k in
+        omega only (finer, same, at.from, mul-le-mul_left (scale twos p) (ten_pos k)),
+      λ before.
+        let k = p - suc place in
+        let finer : scale twos p ≡ scale twos place * 10 ^ (k + 1) =
+          ap (λ e. scale twos e) {x = p} {y = place + (k + 1)} (omega only before) ∙ scale_later twos place (k + 1) in
+        let tens : 1 * 10 ≤ 10 ^ (k + 1) = omega only (pow-add 10 k 1, ten_pos k) in
+        omega only (finer, same, at.below, mul-le-mul_left (scale twos place) tens))
+
+library_is : (m : ℕ) (is_narrow : Bool) (twos d place : ℕ)
+    → 0 < m
+    → (d, place) ≡ FloatDigits.shortest m is_narrow twos
+    → (first_place m is_narrow twos ≡ place) × (FloatDigits.nearest_at m is_narrow twos place ≡ d)
+unfolding FloatDigits.shortest
+library_is m is_narrow twos d place some is =
+    let not_zero : eqb m 0 ≡ false = grind_qf only some in
+    let both = rw not_zero at is in
+    let last : first_place m is_narrow twos ≡ place = sym (ap (λ (it : ℕ × ℕ). it.1) both) in
+    (last, rw last at (sym (ap (λ (it : ℕ × ℕ). it.0) both)))
+
+pub corrected : (m : ℕ) (is_narrow : Bool) (twos d place : ℕ) (lowers : Bool)
+    → IsFloat m is_narrow twos
+    → (d, place) ≡ FloatDigits.shortest m is_narrow twos
+    → IsLowered m is_narrow twos place d lowers
+    → let it = cond lowers (d - 1) d in Found m is_narrow twos it place × (0 < it) × (it < 10 ^ 17) × IsLate it place
+unfolding shortest
+corrected m is_narrow twos d place lowers float is choice =
+    let some = float.some in
+    let library = library_is m is_narrow twos d place some is in
+    let it = cond lowers (d - 1) d in
+    let range = rw library.0 at (first_is m is_narrow twos some).0 in
+    let late : IsTie m twos place → 309 ≤ place =
+      λ tie. let cases : (309 ≤ place) ⊎ (place < 309) = omega only in
+        elim cases [
+          | inl fine ↦ fine
+          | inr early ↦
+              let least : Inside m is_narrow twos place (least_at m is_narrow twos place) =
+                of_range m is_narrow twos (omega only) range in
+              absurd (no_tie_early m is_narrow twos place _ some early least tie)
+        ] in
+    let near : nearest_at m is_narrow twos place ≡ it =
+      evened m is_narrow twos place some d lowers range (λ way. (float.narrow way).1) library.1 late choice in
+    let not_zero : eqb m 0 ≡ false = grind_qf only some in
+    let here : Inside m is_narrow twos place it =
+      of_range m is_narrow twos {place = place} {n = it} (omega only (near, range)) (omega only (near, range)) in
+    let facts = at_first m is_narrow twos it some float.small float.few (rw (sym library.0) at here) in
+    (record {
+        digits = it;
+        zeros = 0;
+        padded = omega only;
+        ends = facts.1;
+        shortest_is = rw (not_zero, library.0, near) (ap (λ (p : ℕ). (it, p)) {x = place} {y = place - 0} (omega only));
+        inside = here;
+      },
+      omega only facts.1,
+      facts.2 (λ way. (float.narrow way).0),
+      λ j size. place_after m is_narrow twos place it j float.small float.few here size)

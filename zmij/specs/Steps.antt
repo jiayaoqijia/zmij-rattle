@@ -1,0 +1,77 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the steps between a float and its text say to each other. The contracts of the crate don't need this file. Its
+-- laws, in Lemmas, use `Inside`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.core.specs.Numbers.FloatDigits use halfway_above, halfway_below
+from Rattle.core.specs.Numbers.Powers use power_scale
+from Rattle.zmij.specs use exponent, scale, shortest, significand, unit
+use Rattle.zmij.specs as Spec
+from RattleIeee.Float use Format
+from native.List use get_or, length, take
+from std.Bool use Bool, true
+from std.List use List
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- What is known of a float above zero, m * 2 ^ twos / 2 ^ 1074. It is narrow if the one below is half as far away.
+pub record IsFloat (m : ℕ) (is_narrow : Bool) (twos : ℕ) : Type 0 where
+  pub some : 0 < m
+  pub small : m < 2 ^ 53
+  pub few : twos < 2047
+  pub narrow : is_narrow ≡ true → (m ≤ 2 ^ 52) × (m % 2 ≡ 0) × (0 < twos)
+
+-- m, is_narrow and twos are what the digits of these bits are made from.
+pub record IsDecoded (format : Format) (bits m : ℕ) (is_narrow : Bool) (twos : ℕ) : Type 0 where
+  pub m_is : significand format bits ≡ m
+  pub narrow_is : Spec.is_narrow format bits ≡ is_narrow
+  pub twos_is : exponent format bits ≡ twos
+
+-- The step from a float to the next is from 1 to 10 digits of this place, and the table has a row for the place
+-- before it.
+pub record IsPlaceOf (twos place : ℕ) : Type 0 where
+  pub bounds : (17 ≤ place) × (place ≤ 633)
+  pub from : unit ≤ 4 * scale twos place
+  pub below : 4 * scale twos place < 10 * unit
+  pub shift : (2209 ≤ twos + power_scale (place + 32)) × (twos + power_scale (place + 32) ≤ 2212)
+
+-- n, with its last digit at this place, lies between the halfway points. These count if m is even.
+pub record Inside (m : ℕ) (is_narrow : Bool) (twos place n : ℕ) : Type 0 where
+  pub from : halfway_below m is_narrow * scale twos place + m % 2 ≤ n * unit
+  pub to : n * unit + m % 2 ≤ halfway_above m * scale twos place
+
+-- w is the shortest digits with some zeros after them, and its own last digit is at this place.
+pub record Found (m : ℕ) (is_narrow : Bool) (twos w last : ℕ) : Type 0 where
+  pub digits : ℕ
+  pub zeros : ℕ
+  pub padded : digits * 10 ^ zeros ≡ w
+  pub ends : 0 < digits % 10
+  pub shortest_is : shortest m is_narrow twos ≡ (digits, last - zeros)
+  pub inside : Inside m is_narrow twos last w
+
+-- The float is below 10 ^ 309, so the first digit isn't at place 0 or before it.
+abbrev pub IsLate : (w last : ℕ) → Type 0
+IsLate w last = (j : ℕ) → 10 ^ j ≤ w → j < last
+
+-- The digits with more zeros after them, up to 17 digits.
+pub record IsPadded (digits place padded last : ℕ) : Type 0 where
+  pub more : ℕ
+  pub value : digits * 10 ^ more ≡ padded
+  pub place_is : place + more ≡ last
+  pub few : more ≤ 16
+
+-- The digits go into the text with a place for the first one that the code has room for.
+pub record IsReady (digits place : ℕ) : Type 0 where
+  pub some : 0 < digits
+  pub small : digits < 10 ^ 17
+  pub late : IsLate digits place
+  pub place_is : (place ≤ 634) ⊎ ((10 ^ 8 ≤ digits) × (place ≤ 641))
+
+-- The text of a number up to 999 in three bytes, and its length in the fourth.
+pub record IsSize (size : ℕ) (entry : List ℕ) : Type 0 where
+  pub all : length entry ≡ 4
+  pub count : get_or entry 3 0 ≤ 3
+  pub value : take (get_or entry 3 0) entry ≡ of_natural size

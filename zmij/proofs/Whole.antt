@@ -1,0 +1,428 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- From a float's bits to the numbers that its digits are made from, and from its digits to the whole text.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use digits_within, of_natural
+use Rattle.core.specs.Numbers.FloatDigits
+from Rattle.core.specs.Numbers.FloatDigits use last_digits
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.zmij.crate.proofs.Estimate use strip
+from Rattle.zmij.crate.proofs.Lanes use AllBelow
+from Rattle.zmij.specs.Lemmas.Near use longer, place_after, ten_pos
+from Rattle.zmij.crate.proofs.Text use length-last_digits, natural
+from Rattle.zmij.specs use
+    IsNumber, binary32, binary64, digits_of, is_finite, number, number_as, shortest, sign, text, with_exponent,
+    without_exponent
+from Rattle.zmij.specs.Steps use Found, IsDecoded, IsFloat, IsPadded, IsReady
+from RattleIeee.Bits use hid, ones, top
+from RattleIeee.Float use Format, low
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, eqb-eq-false_iff, leb, ltb
+from native.List use length, length-take_of_le
+from native.Nat use le_of_mul-le-mul_right, mul-le-mul_right, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Bits
+
+pub fields64 : (bits field fraction : ℕ)
+    → field ≡ bit_and (bits / 2 ^ 52) 2047
+    → fraction ≡ bit_and bits 4503599627370495
+    → (bits % top binary64 / hid binary64 ≡ field) × (bits % hid binary64 ≡ fraction)
+fields64 bits field fraction field_is fraction_is =
+    let one : field ≡ bits / 2 ^ 52 % 2 ^ 11 = field_is ∙ bit_and-two-pow-sub-one 11 (bits / 2 ^ 52) in
+    (omega only one, sym (fraction_is ∙ bit_and-two-pow-sub-one 52 bits))
+
+pub fields32 : (bits field fraction : ℕ)
+    → field ≡ bit_and (bits / 2 ^ 23) 255
+    → fraction ≡ bit_and bits 8388607
+    → (bits % top binary32 / hid binary32 ≡ field) × (bits % hid binary32 ≡ fraction)
+fields32 bits field fraction field_is fraction_is =
+    let one : field ≡ bits / 2 ^ 23 % 2 ^ 8 = field_is ∙ bit_and-two-pow-sub-one 8 (bits / 2 ^ 23) in
+    (omega only one, sym (fraction_is ∙ bit_and-two-pow-sub-one 23 bits))
+
+-- What the code makes of the fields.
+abbrev pub IsMade : Format → (field fraction m : ℕ) (is_narrow : Bool) (twos : ℕ) → Type 0
+IsMade format field fraction m is_narrow twos =
+    ((field ≡ 0 × (0 < fraction) × (m ≡ fraction) × (twos ≡ 1074 - low format))
+      ⊎ ((0 < field) × (m ≡ fraction + hid format) × (twos ≡ field - 1 + (1074 - low format))))
+    × (((fraction ≡ 0) × (1 < field) × (is_narrow ≡ true)) ⊎ ((¬ fraction ≡ 0 ⊎ (field ≤ 1)) × (is_narrow ≡ false)))
+
+mod _ (format : Format) (bits field fraction m : ℕ) (is_narrow : Bool) (twos : ℕ)
+    (fields : (bits % top format / hid format ≡ field) × (bits % hid format ≡ fraction))
+    (made : IsMade format field fraction m is_narrow twos) where
+  m_of : cond (eqb field 0) fraction (hid format + fraction) ≡ m
+  m_of = elim made.0 [
+    | inl way ↦ rw way.0 (sym way.2)
+    | inr way ↦
+        ap (λ way. cond way fraction (hid format + fraction)) ((eqb-eq-false_iff field 0).1
+          (λ none. omega only (none, way.0))) ∙ omega only way.1
+  ]
+
+  narrow_of : (eqb fraction 0 && ltb 1 field) ≡ is_narrow
+  narrow_of = elim made.1 [
+    | inl way ↦ grind_qf only way
+    | inr way ↦ elim way.0 [ inl other ↦ grind_qf only (other, way.1) | inr less ↦ grind_qf only (less, way.1) ]
+  ]
+
+  pub is_decoded : IsDecoded format bits m is_narrow twos
+  is_decoded = record {
+    m_is = rw (fields.0, fields.1) m_of;
+    narrow_is = rw (fields.0, fields.1) narrow_of;
+    twos_is = rw fields.0 (elim made.0 [ inl way ↦ omega only way | inr way ↦ sym way.2 ]);
+  }
+
+pub float64 : (field fraction : ℕ) {m twos : ℕ} {is_narrow : Bool}
+    → field < 2048
+    → fraction < 2 ^ 52
+    → IsMade binary64 field fraction m is_narrow twos
+    → IsFloat m is_narrow twos
+float64 field fraction field_is fraction_is made = record {
+  some = elim made.0 [ inl way ↦ omega only way | inr way ↦ omega only way ];
+  small = elim made.0 [ inl way ↦ omega only (way, fraction_is) | inr way ↦ omega only (way, fraction_is) ];
+  few = elim made.0 [ inl way ↦ omega only way | inr way ↦ omega only (way, field_is) ];
+  narrow = λ narrow. elim made.1 [
+    | inr wide ↦ absurd (cc only (narrow, wide.1))
+    | inl it ↦ elim made.0 [
+        | inl way ↦ absurd (omega only (it.1, way.0))
+        | inr way ↦ (omega only (way.1, it.0), omega only (way.1, it.0), omega only (way.2, it.1))
+      ]
+  ];
+}
+
+pub float32 : (field fraction : ℕ) {m twos : ℕ} {is_narrow : Bool}
+    → field < 256
+    → fraction < 2 ^ 23
+    → IsMade binary32 field fraction m is_narrow twos
+    → IsFloat m is_narrow twos
+float32 field fraction field_is fraction_is made = record {
+  some = elim made.0 [ inl way ↦ omega only way | inr way ↦ omega only way ];
+  small = elim made.0 [ inl way ↦ omega only (way, fraction_is) | inr way ↦ omega only (way, fraction_is) ];
+  few = elim made.0 [ inl way ↦ omega only way | inr way ↦ omega only (way, field_is) ];
+  narrow = λ narrow. elim made.1 [
+    | inr wide ↦ absurd (cc only (narrow, wide.1))
+    | inl it ↦ elim made.0 [
+        | inl way ↦ absurd (omega only (it.1, way.0))
+        | inr way ↦ (omega only (way.1, it.0), omega only (way.1, it.0), omega only (way.2, it.1))
+      ]
+  ];
+}
+
+-- ---- The digits of the bits
+
+pick : {one other : List ℕ} (way : Bool) → way ≡ true → cond way one other ≡ one
+pick true _ = refl
+pick false never = absurd (cc only never)
+
+chosen : (way : Bool) (one other : ℕ × ℕ)
+    → one ≡ other
+    → elim (cond way none (some one)) [ some pair ↦ pair ≡ other | none ↦ Unit {0} ]
+chosen true _ _ _ = tt
+chosen false _ _ same = same
+
+has_digits : {A : Type 0} (way : Bool) (pair : ℕ × ℕ)
+    → not way ≡ true
+    → (cond way none (some pair) ≡ none) ⊎ A
+    → A
+has_digits true _ finite _ = absurd (cc only finite)
+has_digits false _ _ (inl never) = absurd (cc only never)
+has_digits false _ _ (inr it) = it
+
+mod _ {format : Format} {bits m : ℕ} {is_narrow : Bool} {twos : ℕ} (it : IsDecoded format bits m is_narrow twos) where
+  digits_are : digits_of format bits ≡ shortest m is_narrow twos
+  digits_are =
+      ap (λ m. shortest m _ _) it.m_is ∙ ap (λ narrow. shortest m narrow _) it.narrow_is
+          ∙ ap (shortest m is_narrow) it.twos_is
+
+  pub library_same : elim (FloatDigits.digits_of format bits) [
+        | some pair ↦ pair ≡ FloatDigits.shortest m is_narrow twos
+        | none ↦ Unit {0}
+      ]
+  library_same =
+      chosen (eqb (bits % top format / hid format) (ones format)) _ _
+        (ap (λ m. FloatDigits.shortest m _ _) it.m_is
+          ∙ ap (λ narrow. FloatDigits.shortest m narrow _) it.narrow_is
+          ∙ ap (FloatDigits.shortest m is_narrow) it.twos_is)
+
+  pub finite_digits : {A : Type 0}
+      → is_finite format bits ≡ true
+      → (FloatDigits.digits_of format bits ≡ none) ⊎ A
+      → A
+  finite_digits finite known = has_digits (eqb (bits % top format / hid format) (ones format)) _ finite known
+
+  -- With the sign in front, this is the text.
+  pub finite_text : {w last : ℕ} (found : Found m is_narrow twos w last)
+      → is_finite format bits ≡ true
+      → text format bits ≡ sign format bits ++ number format found.digits (last - found.zeros)
+  unfolding text
+  finite_text found finite =
+      pick (is_finite format bits) finite
+      ∙ ap (λ (pair : ℕ × ℕ). sign format bits ++ number format pair.0 pair.1) (digits_are ∙ found.shortest_is)
+
+pub few32 : {bits m twos : ℕ} {is_narrow : Bool} → IsDecoded binary32 bits m is_narrow twos → m < 2 ^ 24
+few32 {bits} {m} it =
+    each (eqb (bits % top binary32 / hid binary32) 0) it.m_is
+  where
+    each : (way : Bool) → cond way (bits % hid binary32) (hid binary32 + bits % hid binary32) ≡ m → m < 2 ^ 24
+    each true is = omega only is
+    each false is = omega only is
+
+pub sign64 : (bits : ℕ) → bits < 2 ^ 64 → cond (eqb (bits / 2 ^ 63) 1) [ 45 ] [] ≡ sign binary64 bits
+sign64 bits small = grind_qf
+
+pub sign32 : (bits : ℕ) → bits < 2 ^ 32 → cond (eqb (bits / 2 ^ 31) 1) [ 45 ] [] ≡ sign binary32 bits
+sign32 bits small = grind_qf
+
+-- ---- Zero, the infinities and NaN
+
+mod _ (format : Format) (bits : ℕ) where
+  pub zero_text : bits % top format / hid format ≡ 0
+      → bits % hid format ≡ 0
+      → text format bits ≡ sign format bits ++ [ 48, 46, 48 ]
+  unfolding shortest text
+  zero_text field fraction = rw (field, fraction) (by_format format)
+    where
+      by_format : (format : Format) →
+          cond (not (eqb 0 (ones format))) (sign format bits ++ number format 0 309)
+            (sign format bits ++ [ 105, 110, 102 ])
+          ≡ sign format bits ++ [ 48, 46, 48 ]
+      by_format binary32 = refl
+      by_format binary64 = refl
+
+  pub nan_text : bits % top format / hid format ≡ ones format → ¬ bits % hid format ≡ 0
+        → text format bits ≡ [ 78, 97, 78 ]
+  unfolding text
+  nan_text field other = grind_qf only (field, other)
+
+  pub infinity_text : bits % top format / hid format ≡ ones format
+      → bits % hid format ≡ 0
+      → text format bits ≡ sign format bits ++ [ 105, 110, 102 ]
+  unfolding text
+  infinity_text field same = grind_qf only (field, same)
+
+  pub infinity_is : (is_negative : Bool)
+      → cond is_negative [ 45 ] [] ≡ sign format bits
+      → bits % top format / hid format ≡ ones format
+      → bits % hid format ≡ 0
+      → cond is_negative [ 45 ] [] ++ [ 105, 110, 102 ] ≡ text format bits
+  infinity_is _ signed field same = ap (λ it. it ++ [ 105, 110, 102 ]) signed ∙ sym (infinity_text field same)
+
+  pub is_finite_at : ¬ bits % top format / hid format ≡ ones format → is_finite format bits ≡ true
+  is_finite_at other = grind_qf only other
+
+-- ---- The bytes of a text
+
+low_append : (xs ys : List ℕ) → AllBelow 128 xs → AllBelow 128 ys → AllBelow 128 (xs ++ ys)
+low_append [] _ _ it = it
+low_append (_ ∷ rest) ys it other = (it.0, low_append rest ys it.1 other)
+
+low_cond : {xs ys : List ℕ} (way : Bool) → AllBelow 128 xs → AllBelow 128 ys → AllBelow 128 (cond way xs ys)
+low_cond true it _ = it
+low_cond false _ it = it
+
+low_within : (fuel n : ℕ) → n ≤ fuel → AllBelow 128 (digits_within fuel n)
+low_within zero n few = (omega only few, tt)
+low_within (suc fuel) n few =
+    low_append (cond (ltb n 10) [] (digits_within fuel (n / 10))) _
+      (low_cond (ltb n 10) tt (low_within fuel (n / 10) (omega only few))) (omega only, tt)
+
+low_natural : (n : ℕ) → AllBelow 128 (of_natural n)
+low_natural n = low_within n n (omega only)
+
+low_last : (count n : ℕ) → AllBelow 128 (last_digits count n)
+low_last zero _ = tt
+low_last (suc count) n = low_append (last_digits count (n / 10)) _ (low_last count (n / 10)) (omega only, tt)
+
+low_exponent : (digits : List ℕ) (first : ℕ) → AllBelow 128 digits → AllBelow 128 (with_exponent digits first)
+low_exponent [] _ _ = tt
+low_exponent (lead ∷ rest) first it =
+    (it.0,
+      low_append _ _ (low_cond (eqb (length rest) 0) tt (omega only, it.1))
+        (omega only,
+          low_cond (leb first 309) (omega only, low_natural (309 - first)) (omega only, low_natural (first - 309))))
+
+low_number : (plain : Bool) (digits place : ℕ) → AllBelow 128 (number_as plain digits place)
+low_number false digits place = low_exponent _ _ (low_natural digits)
+low_number true digits place =
+    low_append (without_exponent digits place) _
+      (low_append whole _ (low_natural (digits * 10 ^ (309 - place) / 10 ^ (place - 309)))
+        (low_cond (eqb (place - 309) 0) tt (omega only, low_last (place - 309) digits)))
+      (low_cond (leb place 309) (omega only, (omega only, tt)) tt)
+  where
+    whole : List ℕ
+    whole = of_natural (digits * 10 ^ (309 - place) / 10 ^ (place - 309))
+
+ascii : (bytes : List ℕ) → AllBelow 128 bytes → IsAscii bytes
+ascii [] _ i _ short _ = absurd (omega only short)
+ascii (_ ∷ _) all zero byte _ same = omega only (all.0, some_inj.0 same)
+ascii (_ ∷ rest) all (suc i) byte short same = ascii rest all.1 i byte (omega only short) same
+
+pub number_is_text : (format : Format) (bytes : List ℕ) → IsNumber format bytes → IsUtf8 bytes
+number_is_text format bytes it =
+    utf8_of_ascii bytes
+      (ascii bytes
+        (subst (AllBelow 128) (sym it.3)
+          (low_append _ _ (low_cond it.0 (omega only, tt) tt) (low_number _ it.1 it.2))))
+
+pub sign_at64 : (bits : ℕ)
+    → bits < 2 ^ 64
+    → (bits / 2 ^ 63 ≡ 1 → [ 45 ] ≡ sign binary64 bits) × (¬ bits / 2 ^ 63 ≡ 1 → [] ≡ sign binary64 bits)
+sign_at64 bits small = (λ one. grind_qf only (small, one), λ other. grind_qf only (small, other))
+
+pub sign_at32 : (bits : ℕ)
+    → bits < 2 ^ 32
+    → (bits / 2 ^ 31 ≡ 1 → [ 45 ] ≡ sign binary32 bits) × (¬ bits / 2 ^ 31 ≡ 1 → [] ≡ sign binary32 bits)
+sign_at32 bits small = (λ one. grind_qf only (small, one), λ other. grind_qf only (small, other))
+
+pub pos_of : {n : ℕ} → ¬ n ≡ 0 → 0 < n
+pos_of other = omega only other
+
+-- ---- Ready for the text
+
+mod _ {m : ℕ} {is_narrow : Bool} {twos : ℕ} (float : IsFloat m is_narrow twos) where
+  pub ready : {w last : ℕ}
+      → Found m is_narrow twos w last
+      → 0 < w
+      → w ≤ 10 * m
+      → last ≤ 633
+      → IsReady w last
+  ready {w} {last} found more few last_is = record {
+    some = more;
+    small = omega only (few, float.small);
+    late = λ j size. place_after m is_narrow twos last w j float.small float.few found.inside size;
+    place_is = inl (omega only last_is);
+  }
+
+  pub found_more : {w last : ℕ} (k : ℕ)
+      → Found m is_narrow twos w last
+      → Found m is_narrow twos (w * 10 ^ k) (last + k)
+  found_more {w} {last} k found = record {
+    digits = found.digits;
+    zeros = found.zeros + k;
+    padded = omega only (ap (λ x. x * 10 ^ k) found.padded, ap (λ x. found.digits * x) (pow-add 10 found.zeros k));
+    ends = found.ends;
+    shortest_is =
+        found.shortest_is ∙ ap
+          (λ (p : ℕ). (found.digits, p)) {x = last - found.zeros} {y = last + k - (found.zeros + k)} (omega only);
+    inside = longer m is_narrow twos {place = last} {n = w} k found.inside;
+  }
+
+  pub ready_more : {w last : ℕ}
+      → Found m is_narrow twos w last
+      → 0 < w
+      → w ≤ 10 * m
+      → last ≤ 633
+      → m < 2 ^ 24
+      → IsReady (w * 100000000) (last + 8)
+  ready_more {w} {last} found more few last_is small = record {
+    some = omega only more;
+    small = omega only (few, small);
+    late = λ j size. place_after m is_narrow twos (last + 8) (w * 10 ^ 8) j float.small float.few
+        (found_more 8 found).inside size;
+    place_is = inr (omega only more, omega only last_is);
+  }
+
+mod _ {digits place padded last : ℕ}
+    (it : IsPadded digits place padded last) (from : 10 ^ 16 ≤ padded) (below : padded < 10 ^ 17) where
+  pub last_is : IsReady digits place → (17 ≤ last) × (last ≤ 650)
+  last_is here = (low, high)
+    where
+      split : 10 ^ 16 ≡ 10 ^ (16 - it.more) * 10 ^ it.more
+      split = ap (λ e. 10 ^ e) {x = 16} {y = 16 - it.more + it.more} (omega only it.few)
+          ∙ pow-add 10 (16 - it.more) it.more
+
+      size : 10 ^ (16 - it.more) ≤ digits
+      size = le_of_mul-le-mul_right (omega only (split, from, it.value)) (ten_pos it.more)
+
+      low : 17 ≤ last
+      low = omega only (here.late (16 - it.more) size, it.place_is, it.few)
+
+      high : last ≤ 650
+      high = elim here.place_is [
+        | inl early ↦ omega only (early, it.place_is, it.few)
+        | inr more ↦
+            let few : it.more < 9 =
+              let cases : (it.more < 9) ⊎ (9 ≤ it.more) = omega only in
+              elim cases [
+                | inl fine ↦ fine
+                | inr many ↦
+                    absurd (omega only (below, it.value, mul-le-mul_right (10 ^ it.more) more.0,
+                      pow-le-pow_right {n = 10} (omega only) many))
+              ] in
+            omega only (few, more.1, it.place_is)
+      ]
+
+  mod _ (first from_place to n zeros : ℕ) (first_is : first ≡ last - 16) (late : 17 ≤ last) (value : n * 10 ^ zeros
+      ≡ digits) (ends : 0 < n % 10) where
+    pub all : n * 10 ^ (zeros + it.more) ≡ padded
+    all = omega only (ap (λ x. x * 10 ^ it.more) value, ap (λ x. n * x) (pow-add 10 zeros it.more), it.value)
+
+    few : zeros + it.more ≤ 16
+    few =
+        let cases : (zeros + it.more ≤ 16) ⊎ (17 ≤ zeros + it.more) = omega only in
+        elim cases [
+          | inl fine ↦ fine
+          | inr many ↦
+              let tens = pow-le-pow_right {n = 10} (omega only) many in
+              absurd (omega only (below, all, tens,
+                mul-le-mul_right {m = 1} {n = n} (10 ^ (zeros + it.more)) (omega only ends)))
+        ]
+
+    width : length (of_natural n) ≡ 17 - (zeros + it.more)
+    width =
+        ap length
+            (natural padded (48 + padded / 10 ^ 16) (last_digits 16 padded) first from below refl refl n
+              (zeros + it.more) all ends)
+        ∙ ap suc
+            (length-take_of_le (16 - (zeros + it.more)) (last_digits 16 padded)
+              (omega only (length-last_digits 16 padded)))
+        ∙ omega only few
+
+    place_same : first + 16 - (zeros + it.more) ≡ place - zeros
+    place_same = omega only (first_is, late, it.place_is)
+
+    first_same : place - zeros + 1 - length (of_natural n) ≡ first
+    first_same = omega only (width, place_same, few)
+
+    -- So the text of the padded digits is that of the digits.
+    pub text_same : {taken sign : List ℕ} {plain : Bool}
+        → taken ≡ sign ++ number_as plain n (first + 16 - (zeros + it.more))
+        → plain ≡ (leb from_place first && leb first to)
+        → taken
+          ≡ sign
+            ++ number_as (leb from_place (place - zeros + 1 - length (of_natural n)) && leb
+              (place - zeros + 1 - length (of_natural n)) to)
+              n (place - zeros)
+    text_same {taken} {sign} {plain} is plain_is =
+        is
+        ∙ ap (λ p. sign ++ number_as plain n p) place_same
+        ∙ ap (λ way. sign ++ number_as way n (place - zeros))
+            (plain_is ∙ ap (λ f. leb from_place f && leb f to) (sym first_same))
+
+pub is_between : (from to first : ℕ)
+    → ((from ≤ first) × (first ≤ to) → (leb from first && leb first to) ≡ true)
+      × ((first < from) ⊎ (to < first) → (leb from first && leb first to) ≡ false)
+is_between from to first =
+    (λ both. grind_qf only both,
+      λ some. elim some [ inl early ↦ grind_qf only early | inr late ↦ grind_qf only late ])
+
+-- ---- What `format_finite` gives
+
+-- A number without zeros at its end, for the digits of a float that isn't finite.
+pub some_number : (format : Format) (is_negative : Bool) (digits place : ℕ) (text : List ℕ)
+    → 0 < digits
+    → ((n zeros : ℕ)
+      → n * 10 ^ zeros ≡ digits
+      → 0 < n % 10
+      → text ≡ cond is_negative [ 45 ] [] ++ number format n (place - zeros))
+    → IsNumber format text
+some_number _ is_negative digits place _ more each =
+    let it = strip digits digits (omega only) more in
+    (is_negative, it.0, place - it.1, each it.0 it.1 it.2 it.3)

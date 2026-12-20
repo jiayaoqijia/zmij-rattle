@@ -1,0 +1,210 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- From what the code computes to the digits that it returns.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Powers use IsRow, power_scale
+from Rattle.zmij.crate.proofs.Estimate use Estimated, down, estimated, found_digit, found_whole, neither, one_more, up
+from Rattle.zmij.specs.Lemmas.Near use scale_later, ten_pos
+from Rattle.zmij.specs use scale, unit
+from Rattle.zmij.specs.Steps use Found, Inside, IsFloat, IsPadded, IsPlaceOf
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use ltb
+from native.Nat use
+    div-add-mod', lt_of_mul-lt-mul_right, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_left, mul-pos, pow-add,
+    pow-le-pow_right
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The fast way
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos place row gap product : ℕ) (some : 0 < m) (small : m < 2 ^ 53)
+    (few : twos < 2047)
+    (at : IsPlaceOf twos place) (power : IsRow (place + 32) row)
+    (gap_is : gap ≡ twos + power_scale (place + 32) - 2209)
+    (product_is : product ≡ row * (m * 2 ^ (gap + 8)) / 2 ^ 64) where
+  abbrev before : ℕ
+  before = place - 1
+
+  next : before + 1 ≡ place
+  next = omega only at.bounds
+
+  coarse : 4 * scale twos before < unit
+  coarse =
+      let finer : scale twos place ≡ scale twos before * 10 ^ 1 = rw next at (scale_later twos before 1) in
+      omega only (finer, at.below)
+
+  abbrev above : ℕ
+  above = row / 2 ^ 64 / 2 ^ (4 - gap)
+
+  it : Estimated m twos before (product / 2 ^ 11) above
+  it =
+      let same : before + 33 ≡ place + 32 = omega only next in
+      let bound : gap ≤ 3 = omega only (gap_is, at.shift) in
+      let room : 2 ^ (gap + 8) ≤ 2 ^ 11 = pow-le-pow_right (omega only) {i = gap + 8} {j = 11} (omega only bound) in
+      estimated m twos before row gap product (rw (sym same) at power) (rw same (omega only (gap_is, at.shift))) bound
+        (omega only (small, room, mul-le-mul_left m room)) product_is
+
+  abbrev whole : ℕ
+  whole = product / 2 ^ 11 / 2 ^ 64
+
+  abbrev fraction : ℕ
+  fraction = product / 2 ^ 11 % 2 ^ 64
+
+  abbrev below : ℕ
+  below = cond is_narrow (above / 2) above
+
+  -- It is less than m, since the place is coarser than the float's last bit.
+  whole_small : whole < m
+  whole_small =
+      let least : whole * 2 ^ 64 * unit ≤ product / 2 ^ 11 * unit = mul-le-mul_right unit (omega only) in
+      let most : m * (4 * scale twos before) < m * unit = mul-lt-mul_of_pos_left coarse some in
+      lt_of_mul-lt-mul_right (2 ^ 64 * unit) (omega only (it.from, least, most))
+
+  above_some : 2 ^ 58 ≤ below × below ≤ above × above < 2 ^ 64
+  above_some = (grind_qf only it.wide, grind_qf only,
+      omega only (it.half_from, coarse, mul-le-mul_right {m = 2 ^ 64} {n = above} unit))
+
+  pub by_tenth : (tenths left : ℕ)
+      → is_narrow ≡ false
+      → below + 1 < fraction
+      → above + 3 ≤ 2 ^ 64 - 1 - fraction
+      → tenths ≡ fraction * 10 + 2 ^ 63
+      → left ≡ tenths % 2 ^ 64
+      → ¬ left ≡ 0
+      → left ≤ 2 ^ 64 - 20
+      → let n = whole * 10 + tenths / 2 ^ 64 in Found m is_narrow twos n place × (0 < n) × (n ≤ 10 * m)
+  by_tenth tenths left wide past short tenths_is left_is not_zero clear =
+      let digit = tenths / 2 ^ 64 in
+      let here =
+        one_more m is_narrow twos before (product / 2 ^ 11) above it some digit left wide (rw next at.from)
+          (omega only (tenths_is, left_is)) (omega only not_zero) (omega only clear) in
+      let found =
+        found_digit m is_narrow twos before some small few (whole * 10 + digit) (omega only at.bounds)
+          (neither m is_narrow twos before (product / 2 ^ 11) above it some
+            (omega only past) (omega only short)) here.0 here.1 in
+      (rw next at found, n_pos _ found, omega only (whole_small, tenths_is))
+    where
+      n_pos : (n : ℕ) → Found m is_narrow twos n (before + 1) → 0 < n
+      n_pos n it = omega only
+          (it.padded, it.ends, mul-pos {m = it.digits} {n = 10 ^ it.zeros} (omega only it.ends) (ten_pos it.zeros))
+
+  finish : (n : ℕ)
+      → Inside m is_narrow twos before n
+      → n ≤ m
+      → Found m is_narrow twos (n * 10) place × (0 < n * 10) × (n * 10 ≤ 10 * m)
+  finish n here most =
+      let found = found_whole m is_narrow twos before some small few n (omega only at.bounds) coarse here in
+      (rw next at found,
+        omega only (found.padded, found.ends,
+          mul-pos {m = found.digits} {n = 10 ^ found.zeros} (omega only found.ends) (ten_pos found.zeros)),
+        omega only most)
+
+  pub by_whole : (goes_up : Bool)
+      → goes_up ≡ ltb (2 ^ 64 - 1 - fraction) (above - 1)
+      → goes_up || ltb fraction (below - 1) ≡ true
+      → let n = (whole + cond goes_up 1 0) * 10 in Found m is_narrow twos n place × (0 < n) × (n ≤ 10 * m)
+  by_whole true up_is _ =
+      let past : 2 ^ 64 < fraction + above = grind_qf only up_is in
+      finish (whole + 1) (up m is_narrow twos before (product / 2 ^ 11) above it some past) (omega only whole_small)
+  by_whole false _ one =
+      let near : fraction + 2 ≤ below = grind_qf only one in
+      let same : whole + 0 ≡ whole = omega only in
+      rw same (finish whole
+          (down m is_narrow twos before (product / 2 ^ 11) above it some near) (omega only whole_small))
+
+-- The same in the words of the code.
+mod _ (m : ℕ) (is_narrow : Bool) (twos place row gap x product whole fraction rest above below : ℕ)
+    (float : IsFloat m is_narrow twos) (at : IsPlaceOf twos place) (power : IsRow (place + 32) row)
+    (gap_is : gap ≡ twos + power_scale (place + 32) - 2209)
+    (x_is : x ≡ m * 2 ^ (gap + 8) % 2 ^ 64)
+    (product_is : product ≡ row / 2 ^ 64 * x + bit_and row 0xffff_ffff_ffff_ffff * x / 2 ^ 64)
+    (whole_is : whole ≡ product / 2 ^ 75)
+    (fraction_is : fraction ≡ bit_and (product / 2 ^ 11) 0xffff_ffff_ffff_ffff)
+    (rest_is : rest ≡ 2 ^ 64 - 1 - fraction)
+    (above_is : above ≡ row / 2 ^ 64 / 2 ^ (4 - gap))
+    (below_is : below ≡ cond is_narrow (above / 2) above) where
+  one_product : product ≡ row * (m * 2 ^ (gap + 8)) / 2 ^ 64
+  one_product =
+      let bound : gap ≤ 3 = omega only (gap_is, at.shift) in
+      let room : 2 ^ (gap + 8) ≤ 2 ^ 11 = pow-le-pow_right (omega only) {i = gap + 8} {j = 11} (omega only bound) in
+      let whole_x : x ≡ m * 2 ^ (gap + 8) = omega only (x_is, float.small, room, mul-le-mul_left m room) in
+      let low : bit_and row 0xffff_ffff_ffff_ffff ≡ row % 2 ^ 64 = bit_and-two-pow-sub-one 64 row in
+      let split : row * x ≡ row / 2 ^ 64 * x * 2 ^ 64 + row % 2 ^ 64 * x =
+        omega only (ap (λ r. r * x) (div-add-mod' row (2 ^ 64))) in
+      let joined : product ≡ row * x / 2 ^ 64 = omega only (product_is, ap (λ r. r * x) low, split) in
+      joined ∙ ap (λ v. row * v / 2 ^ 64) whole_x
+
+  fraction_same : product / 2 ^ 11 % 2 ^ 64 ≡ fraction
+  fraction_same = sym (fraction_is ∙ bit_and-two-pow-sub-one 64 (product / 2 ^ 11))
+
+  whole_same : product / 2 ^ 11 / 2 ^ 64 ≡ whole
+  whole_same = omega only whole_is
+
+  below_same : cond is_narrow (row / 2 ^ 64 / 2 ^ (4 - gap) / 2) (row / 2 ^ 64 / 2 ^ (4 - gap)) ≡ below
+  below_same = sym (rw (sym above_is) below_is)
+
+  pub tenth : (tenths left : ℕ)
+      → is_narrow ≡ false
+      → below + 1 < fraction
+      → above + 3 ≤ rest
+      → tenths ≡ fraction * 10 + 0x8000_0000_0000_0000
+      → left ≡ bit_and tenths 0xffff_ffff_ffff_ffff
+      → ¬ left ≡ 0
+      → left ≤ 0xffff_ffff_ffff_ffec
+      → let n = whole * 10 + tenths / 2 ^ 64 in
+        Found m is_narrow twos n place × (0 < n) × (n ≤ 10 * m) × (place ≤ 633)
+  tenth tenths left wide past short tenths_is left_is not_zero clear =
+      let it =
+        by_tenth m is_narrow twos place row gap product float.some float.small float.few at power gap_is one_product
+          tenths left wide
+          (omega only (past, below_same, fraction_same)) (omega only (short, above_is, rest_is, fraction_same))
+          (omega only (tenths_is, fraction_same)) (left_is ∙ bit_and-two-pow-sub-one 64 tenths) not_zero clear in
+      rw (sym whole_same) (it.0, it.1, it.2, at.bounds.1)
+
+  pub round_down_or_up : (goes_up : Bool)
+      → goes_up ≡ ltb rest (above - 1)
+      → goes_up || ltb fraction (below - 1) ≡ true
+      → let n = (whole + cond goes_up 1 0) * 10 in
+        Found m is_narrow twos n place × (0 < n) × (n ≤ 10 * m) × (place ≤ 633)
+  round_down_or_up goes_up up_is one =
+      let it =
+        by_whole m is_narrow twos place row gap product float.some float.small float.few at power gap_is one_product
+          goes_up
+          (rw (fraction_same, sym above_is, sym rest_is) up_is) (rw (fraction_same, below_same) one) in
+      rw (sym whole_same) (it.0, it.1, it.2, at.bounds.1)
+
+-- ---- Seventeen digits
+
+ten_before : (k n : ℕ) → 10 ^ k < 10 ^ n → k < n
+ten_before k n small =
+    let cases : (k < n) ⊎ (n ≤ k) = omega only in
+    elim cases [
+      | inl fine ↦ fine
+      | inr late ↦ absurd (omega only (small, pow-le-pow_right {n = 10} (omega only) late))
+    ]
+
+tens_more : (n k : ℕ) → n * 10 ^ k * 10 ≡ n * 10 ^ (k + 1)
+tens_more n k = omega only (pow-add 10 k 1)
+
+pub pad_first : (digits place : ℕ) (is_short : Bool)
+    → IsPadded digits place (cond is_short (digits * 10) digits) (place + cond is_short 1 0)
+pad_first digits place true = record { more = 1; value = omega only; place_is = refl; few = omega only; }
+pad_first digits place false = record { more = 0; value = omega only; place_is = refl; few = omega only; }
+
+pub pad_next : (digits place padded last : ℕ)
+    → 0 < digits
+    → padded < 10 ^ 16
+    → IsPadded digits place padded last
+    → IsPadded digits place (padded * 10) (last + 1)
+pad_next digits place padded last some short it =
+    let least : 1 * 10 ^ it.more ≤ digits * 10 ^ it.more = mul-le-mul_right (10 ^ it.more) some in
+    let small : 10 ^ it.more < 10 ^ 16 = omega only (least, it.value, short) in
+    record {
+      more = it.more + 1;
+      value = omega only (it.value, tens_more digits it.more);
+      place_is = omega only it.place_is;
+      few = omega only (ten_before it.more 16 small);
+    }

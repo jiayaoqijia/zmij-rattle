@@ -1,0 +1,103 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The text of a float: the fewest decimal digits that are read back as it, and where the point and the exponent go.
+
+pub mod Lemmas
+pub mod Steps
+
+from Prim.Native.Nat use max, min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Numbers.Decimal use minus, of_natural
+from RattleIeee.Arithmetic use closest
+from RattleIeee.Bits use hid, ones, top
+from RattleIeee.Float use Format, low
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+pub from RattleIeee.Float use binary32, binary64
+
+-- These are the definitions of Rattle's own library, for its `{}`. In them a float is `4 * m` quarters of its last
+-- bit, and a quarter is `2 ^ twos / 2 ^ 1076`. A digit at place p counts `10 ^ (309 - p)`, so 309 is the place of the
+-- ones, and n quarters are `n * scale twos p / unit` of that digit. `least_at` and `most_at` are the least and the
+-- greatest number, with its last digit at a place, that lies between the points halfway to the two neighbors. Such a
+-- point counts if m is even. `first_place` is the first place that has such a number.
+pub from Rattle.core.specs.Numbers.FloatDigits use first_place, least_at, most_at, scale, unit, without_exponent
+
+-- ---- Digits
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos : ℕ) where
+  -- Of the numbers between those points, the nearest to the float. Of two that are as near, it is the even one, where
+  -- the library takes the greater: 1125899906842624.25 gives ...624.2 here, and ...624.3 there.
+  abbrev pub nearest_at : (place : ℕ) → ℕ
+  nearest_at place =
+      max (least_at m is_narrow twos place)
+        (min (most_at m is_narrow twos place) (closest (4 * m * scale twos place) unit))
+
+  -- The digits as a number, and the place of the last.
+  unfoldable pub shortest : ℕ × ℕ
+  shortest =
+      let place = first_place m is_narrow twos in cond (eqb m 0) (0, 309) (nearest_at place, place)
+
+-- A float's bits are a sign, a field for its exponent, and a fraction. A finite float is `significand` times
+-- `2 ^ exponent / 2 ^ 1074`. A power of two is narrow: the next float below it is half as far away as the one above,
+-- unless the field is 0 or 1.
+abbrev pub field_of : Format → (bits : ℕ) → ℕ
+field_of format bits = bits % top format / hid format
+
+abbrev pub significand : Format → (bits : ℕ) → ℕ
+significand format bits = cond (eqb (field_of format bits) 0) (bits % hid format) (hid format + bits % hid format)
+
+abbrev pub is_narrow : Format → (bits : ℕ) → Bool
+is_narrow format bits = eqb (bits % hid format) 0 && ltb 1 (field_of format bits)
+
+abbrev pub exponent : Format → (bits : ℕ) → ℕ
+exponent format bits = field_of format bits - 1 + (1074 - low format)
+
+abbrev pub is_finite : Format → (bits : ℕ) → Bool
+is_finite format bits = not (eqb (field_of format bits) (ones format))
+
+abbrev pub digits_of : Format → (bits : ℕ) → ℕ × ℕ
+digits_of format bits = shortest (significand format bits) (is_narrow format bits) (exponent format bits)
+
+-- ---- Text
+
+-- Whether a float has no exponent in its text, by the place of its first digit: from 1e-5 to below 1e16 for an f64,
+-- and from 1e-6 to below 1e13 for an f32.
+abbrev pub is_plain : Format → (first : ℕ) → Bool
+is_plain binary64 first = leb 294 first && leb first 314
+is_plain binary32 first = leb 297 first && leb first 315
+
+-- `1.234e+33`, `5e-324`
+abbrev pub with_exponent : (digits : List ℕ) (first : ℕ) → List ℕ
+with_exponent [] _ = []
+with_exponent (lead ∷ rest) first =
+    lead ∷ cond (eqb (length rest) 0) [] (46 ∷ rest)
+    ++ 101 ∷ cond (leb first 309) (43 ∷ of_natural (309 - first)) (minus ∷ of_natural (first - 309))
+
+-- `12340000000.0`, `12.34` and `0.001234` have no exponent. They are what the library's `{}` writes, with `.0` after
+-- a whole number.
+abbrev pub number_as : (plain : Bool) → (digits place : ℕ) → List ℕ
+number_as plain digits place =
+    cond plain (without_exponent digits place ++ cond (leb place 309) [ 46, 48 ] [])
+      (with_exponent (of_natural digits) (place + 1 - length (of_natural digits)))
+
+abbrev pub number : Format → (digits place : ℕ) → List ℕ
+number format digits place = number_as (is_plain format (place + 1 - length (of_natural digits))) digits place
+
+abbrev pub sign : Format → (bits : ℕ) → List ℕ
+sign format bits = cond (ltb bits (top format)) [] [ minus ]
+
+unfoldable pub text : Format → (bits : ℕ) → List ℕ
+text format bits =
+    let it = digits_of format bits in
+    cond (is_finite format bits) (sign format bits ++ number format it.0 it.1)
+      (cond (eqb (bits % hid format) 0) (sign format bits ++ [ 105, 110, 102 ]) [ 78, 97, 78 ])
+
+-- What `format_finite` gives for a NaN or an infinity: the text of some number.
+abbrev pub IsNumber : Format → (text : List ℕ) → Type 0
+IsNumber format text =
+    (is_negative : Bool) × (digits : ℕ) × (place : ℕ)
+    × (text ≡ cond is_negative [ minus ] [] ++ number format digits place)

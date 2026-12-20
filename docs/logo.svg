@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="zmij-rattle: a line with a float and the two points halfway to its neighbors, a short mark for a decimal between them, and a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 34 H16 V94 H26"/>
+    <path d="M102 34 H112 V94 H102"/>
+  </g>
+  <g fill="none" stroke="#7fa7ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M34 56 H94"/>
+    <path d="M44 42 H40 V70 H44"/>
+    <path d="M84 42 H88 V70 H84"/>
+    <path d="M75 48 V64"/>
+  </g>
+  <circle cx="64" cy="56" r="7" fill="#7fa7ff"/>
+  <path d="M50 88 L60 98 L79 80" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

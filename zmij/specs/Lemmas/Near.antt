@@ -1,0 +1,192 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One number between the halfway points is often enough to know the shortest digits of a float.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.FloatDigits use first_passing, first_place, halfway_above, halfway_below
+from Rattle.zmij.specs use least_at, most_at, nearest_at, scale, shortest, unit
+from Rattle.zmij.specs.Steps use Inside
+from RattleIeee.Arithmetic use closest
+from native.Bool use eqb, leb
+from native.Nat use
+    le_of_mul-le-mul_right, lt_of_mul-lt-mul_right, mul-le-mul, mul-le-mul_right, mul-pos, one-le-pow, pow-add,
+    pow-le-pow_right, pow-succ'
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub ten_pos : (k : ℕ) → 0 < 10 ^ k
+ten_pos k = one-le-pow k 10 (omega only)
+
+pub two_pos : (k : ℕ) → 0 < 2 ^ k
+two_pos k = one-le-pow k 2 (omega only)
+
+pub unit_pos : 0 < unit
+unit_pos = omega only
+
+pub scale_pos : (twos place : ℕ) → 0 < scale twos place
+scale_pos twos place = mul-pos (one-le-pow twos 2 (omega only)) (ten_pos place)
+
+-- A later place is finer.
+pub scale_later : (twos place k : ℕ) → scale twos (place + k) ≡ scale twos place * 10 ^ k
+scale_later twos place k = omega only (ap (λ tens. 2 ^ twos * tens) (pow-add 10 place k))
+
+-- The search stops at the first number that passes.
+search : (count : ℕ) (test : ℕ → Bool) (start found : ℕ)
+    → start ≤ found
+    → found < start + count
+    → test found ≡ true
+    → ((q : ℕ) → q < found → test q ≡ false)
+    → first_passing count test start ≡ found
+search zero _ _ _ from below _ _ = absurd (omega only (from, below))
+search (suc count) test start found from below passes none =
+    let cases : (start ≡ found) ⊎ (start < found) = omega only from in
+    elim cases [
+      | inl here ↦ let same : test start ≡ true = ap test here ∙ passes in rw same here
+      | inr later ↦
+          rw (none start later) (search count test (start + 1) found (omega only later) (omega only below) passes none)
+    ]
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos : ℕ) where
+  pub in_range : {place n : ℕ} → Inside m is_narrow twos place n
+        → (least_at m is_narrow twos place ≤ n) × (n ≤ most_at m is_narrow twos place)
+  in_range it = omega only (it.from, it.to)
+
+  pub of_range : {place n : ℕ}
+      → least_at m is_narrow twos place ≤ n
+      → n ≤ most_at m is_narrow twos place
+      → Inside m is_narrow twos place n
+  of_range {place} low high =
+      let top : 0 < halfway_above m * scale twos place = mul-pos (omega only) (scale_pos twos place) in
+      record { from = omega only low; to = omega only (high, top) }
+
+  -- The same number with more zeros, and with fewer.
+  pub longer : {place n : ℕ} (k : ℕ) → Inside m is_narrow twos place n
+        → Inside m is_narrow twos (place + k) (n * 10 ^ k)
+  longer {place} {n} k it =
+      let finer = scale_later twos place k in
+      let some = ten_pos k in
+      record {
+        from = omega only (finer, mul-le-mul_right (10 ^ k) it.from, mul-le-mul_right (m % 2) some);
+        to = omega only (finer, mul-le-mul_right (10 ^ k) it.to, mul-le-mul_right (m % 2) some);
+      }
+
+  cancel : (a b e k : ℕ) → e ≤ 1 → a * 10 ^ k + e ≤ b * 10 ^ k → a + e ≤ b
+  cancel a b zero k _ h = omega only (le_of_mul-le-mul_right {m = a} {n = b} (omega only h) (ten_pos k))
+  cancel a b (suc e) k bit h =
+      let less : a < b = lt_of_mul-lt-mul_right (10 ^ k) (omega only h) in
+      omega only (less, bit)
+
+  pub shorter : {place n : ℕ} (k : ℕ) → Inside m is_narrow twos (place + k) (n * 10 ^ k)
+        → Inside m is_narrow twos place n
+  shorter {place} {n} k it =
+      let finer = scale_later twos place k in
+      record {
+        from = cancel (halfway_below m is_narrow * scale twos place) (n * unit) (m % 2) k
+          (omega only) (omega only (finer, it.from));
+        to = omega only (cancel (n * unit) (halfway_above m * scale twos place) (m % 2) k
+          (omega only) (omega only (finer, it.to)));
+      }
+
+  apart : halfway_above m ≤ halfway_below m is_narrow + 4
+  apart = grind_qf only
+
+  pub only_one : {place a b : ℕ} → 4 * scale twos place < unit → Inside m is_narrow twos place a
+        → Inside m is_narrow twos place b → a ≡ b
+  only_one {place} {a} {b} coarse one other =
+      omega only (coarse, one.from, one.to, other.from, other.to, mul-le-mul_right (scale twos place) apart)
+
+  -- A digit counts for less than its place would say, since no float is as large as 10 ^ 309.
+  pub place_after : (place n j : ℕ)
+      → m < 2 ^ 53
+      → twos < 2047
+      → Inside m is_narrow twos place n
+      → 10 ^ j ≤ n
+      → j < place
+  place_after place n j small few it size =
+      let cases : (j < place) ⊎ (place ≤ j) = omega only in
+      elim cases [
+        | inl fine ↦ fine
+        | inr late ↦
+            let tens : 10 ^ place ≤ n = omega only (size, pow-le-pow_right {n = 10} (omega only) late) in
+            let halves : 2 ^ twos ≤ 2 ^ 2046 =
+              pow-le-pow_right {n = 2} (omega only) {i = twos} {j = 2046} (omega only few) in
+            let top : halfway_above m * scale twos place ≤ 2 ^ 55 * (2 ^ 2046 * 10 ^ place) =
+              mul-le-mul {n₂ = 2 ^ 55} (omega only small) (mul-le-mul_right (10 ^ place) halves) in
+            absurd (omega only (it.to, top, mul-le-mul_right unit tens, ten_pos place))
+      ]
+
+  mod _ (m_pos : 0 < m) where
+    is_first : (place n : ℕ)
+        → place < 1400
+        → Inside m is_narrow twos place n
+        → ((q c : ℕ) → q < place → ¬ Inside m is_narrow twos q c)
+        → first_place m is_narrow twos ≡ place
+    unfolding first_place
+    is_first place n early here none =
+        let it = in_range here in
+        search 1400 (λ q. leb (least_at m is_narrow twos q) (most_at m is_narrow twos q)) 0 place (omega only)
+          (omega only early) (grind_qf only it)
+          λ q less. let cases : (least_at m is_narrow twos q ≤ most_at m is_narrow twos q) ⊎
+            (most_at m is_narrow twos q < least_at m is_narrow twos q) = omega only in
+            elim cases [
+              | inl some ↦ absurd
+                (none q _ less (of_range {place = q} {n = least_at m is_narrow twos q} (omega only) some))
+              | inr never ↦ grind_qf only never
+            ]
+
+    shortest_at : (place n : ℕ)
+        → first_place m is_narrow twos ≡ place
+        → nearest_at m is_narrow twos place ≡ n
+        → shortest m is_narrow twos ≡ (n, place)
+    unfolding shortest
+    shortest_at place n first nearest =
+        let some : eqb m 0 ≡ false = grind_qf only m_pos in rw (some, first, nearest) refl
+
+    -- A number at a coarse place, without the zeros at its end.
+    pub shortest_before : (place k n : ℕ)
+        → place + k < 1400
+        → 4 * scale twos (place + k) < unit
+        → Inside m is_narrow twos (place + k) (n * 10 ^ k)
+        → 0 < n % 10
+        → shortest m is_narrow twos ≡ (n, place)
+    shortest_before place k n early coarse it ends =
+        let here : Inside m is_narrow twos place n = shorter k it in
+        let close : 4 * scale twos place < unit =
+          omega only (coarse, scale_later twos place k, mul-le-mul_right (scale twos place) (ten_pos k)) in
+        let range = in_range here in
+        let least_is = only_one close
+          (of_range {place = place} {n = least_at m is_narrow twos place} (omega only) (omega only range)) here in
+        let most_is = only_one close
+          (of_range {place = place} {n = most_at m is_narrow twos place} (omega only range) (omega only)) here in
+        shortest_at place n
+          (is_first place n (omega only early) here λ q c less other.
+            let gap = place - suc q in
+            let sum : q + suc gap ≡ place = omega only less in
+            let padded = rw sum at (longer {place = q} {n = c} (suc gap) other) in
+            let same : c * 10 ^ suc gap ≡ n = only_one close padded here in
+            absurd (omega only (ends, same, pow-succ' 10 gap)))
+          (rw (least_is, most_is) (omega only))
+
+    -- No number at one place, and so none before it.
+    pub shortest_after : (place n : ℕ)
+        → place < 1399
+        → ((c : ℕ) → ¬ Inside m is_narrow twos place c)
+        → Inside m is_narrow twos (place + 1) n
+        → closest (4 * m * scale twos (place + 1)) unit ≡ n
+        → (shortest m is_narrow twos ≡ (n, place + 1)) × (0 < n % 10)
+    shortest_after place n early none here near =
+        let range = in_range here in
+        (shortest_at (place + 1) n
+          (is_first (place + 1) n (omega only early) here λ q c less other.
+            let sum : q + (place - q) ≡ place = omega only less in
+            none _ (rw sum at (longer {place = q} {n = c} (place - q) other)))
+          (rw near (omega only range)),
+          let cases : (0 < n % 10) ⊎ (n % 10 ≡ 0) = omega only in
+          elim cases [
+            | inl ends ↦ ends
+            | inr empty ↦
+                let tens : n ≡ n / 10 * 10 ^ 1 = omega only empty in
+                absurd (none (n / 10) (shorter {place = place} {n = n / 10} 1 (rw tens at here)))
+          ])

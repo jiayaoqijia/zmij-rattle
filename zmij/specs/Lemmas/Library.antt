@@ -1,0 +1,12 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Files of Rattle's own library, from the proofs of its printer and parser. Another crate can't cite those proofs, so
+-- here is a copy. Only the names of the modules in the imports are changed, and Reading has parts of three files.
+
+pub mod Closest
+pub mod Patterns
+pub mod Proportions
+pub mod Reading
+pub mod Rounding
+pub mod Tens

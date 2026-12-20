@@ -1,0 +1,132 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The table has the right rows. The proof checker tests each of them.
+from RattleGenerated.Prelude use ThisTarget
+mod Table {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.core.specs.Numbers.Powers use IsRow, power_den, power_num, power_scale
+from Rattle.zmij.crate.contracts {𝓁} use table-POWERS-value, table-STEPS-value, text-SIZES-value
+from Rattle.zmij.specs use scale, unit
+from Rattle.zmij.specs.Steps use IsPlaceOf, IsSize
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, get_or, length, take
+from native.Nat use zero-add
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap₂, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev is_row : (power row : ℕ) → Bool
+is_row power row =
+    leb (row * power_den power) (power_num power) && ltb (power_num power) ((row + 1) * power_den power)
+    && leb (2 ^ 127) row && ltb row (2 ^ 128)
+
+abbrev matches : ℕ → List ℕ → Bool
+matches _ [] = true
+matches power (row ∷ rest) = is_row power row && matches (suc power) rest
+
+found : (from at : ℕ) (rows : List ℕ) (row : ℕ)
+    → matches from rows ≡ true
+    → get_elem? rows at ≡ some row
+    → is_row (from + at) row ≡ true
+found _ _ [] _ _ e = absurd (cc only e)
+found from zero (_ ∷ rest) row fine e =
+    let same : from ≡ from + zero = omega in
+    subst (λ power. is_row power row ≡ true) same (grind_qf only (fine, e))
+found from (suc at) (_ ∷ rest) row fine e =
+    let next : suc from + at ≡ from + suc at = omega in
+    subst (λ power. is_row power row ≡ true) next (found (suc from) at rest row (grind_qf only fine) e)
+
+pub row_is : (power at row : ℕ) → 49 + at ≡ power → get_elem? table-POWERS-value at ≡ some row → IsRow power row
+row_is power at row sum e =
+    let tested = subst (λ q. is_row q row ≡ true) sum (found 49 at table-POWERS-value row refl e) in
+    record { from = grind_qf only tested; below = grind_qf only tested; top = grind_qf only tested; fits = grind_qf
+        only tested; }
+
+-- ---- The texts of the sizes
+
+abbrev alike : (one other : List ℕ) → Bool
+alike [] [] = true
+alike [] (_ ∷ _) = false
+alike (_ ∷ _) [] = false
+alike (x ∷ one) (y ∷ other) = eqb x y && alike one other
+
+alike_is : (one other : List ℕ) → alike one other ≡ true → one ≡ other
+alike_is [] [] _ = refl
+alike_is [] (_ ∷ _) never = absurd (cc only never)
+alike_is (_ ∷ _) [] never = absurd (cc only never)
+alike_is (x ∷ one) (y ∷ other) fine =
+    let first : x ≡ y = grind_qf only fine in
+    ap₂ ◌∷◌ first (alike_is one other (grind_qf only fine))
+
+abbrev is_size : (size : ℕ) (entry : List ℕ) → Bool
+is_size size entry =
+    eqb (length entry) 4 && leb (get_or entry 3 0) 3 && alike (take (get_or entry 3 0) entry) (of_natural size)
+
+abbrev sizes_match : ℕ → List (List ℕ) → Bool
+sizes_match _ [] = true
+sizes_match size (entry ∷ rest) = is_size size entry && sizes_match (suc size) rest
+
+size_found : (from at : ℕ) (entries : List (List ℕ)) (entry : List ℕ)
+    → sizes_match from entries ≡ true
+    → get_elem? entries at ≡ some entry
+    → is_size (from + at) entry ≡ true
+size_found _ _ [] _ _ e = absurd (cc only e)
+size_found from zero (_ ∷ rest) entry fine e =
+    let same : from ≡ from + zero = omega in
+    subst (λ size. is_size size entry ≡ true) same (grind_qf only (fine, e))
+size_found from (suc at) (_ ∷ rest) entry fine e =
+    let next : suc from + at ≡ from + suc at = omega in
+    subst (λ size. is_size size entry ≡ true) next (size_found (suc from) at rest entry (grind_qf only fine) e)
+
+pub size_is : (size : ℕ) (entry : List ℕ) → get_elem? text-SIZES-value size ≡ some entry → IsSize size entry
+size_is size entry e =
+    let tested =
+      subst (λ q. is_size q entry ≡ true) (zero-add size) (size_found 0 size text-SIZES-value entry refl e) in
+    record {
+      all = grind_qf only tested;
+      count = grind_qf only tested;
+      value = alike_is _ _ (grind_qf only tested);
+    }
+
+-- ---- The place for each exponent
+
+abbrev is_step : (twos step : ℕ) → Bool
+is_step twos step =
+    let place = step / 2 ^ 2 + 17 in
+    let shift = twos + power_scale (place + 32) in
+    leb place 633 && leb unit (4 * scale twos place) && ltb (4 * scale twos place) (10 * unit) && leb 2209 shift
+    && leb shift 2212 && eqb (step % 4) (shift - 2209)
+
+abbrev steps_match : ℕ → List ℕ → Bool
+steps_match _ [] = true
+steps_match twos (step ∷ rest) = is_step twos step && steps_match (suc twos) rest
+
+step_found : (from at : ℕ) (steps : List ℕ) (step : ℕ)
+    → steps_match from steps ≡ true
+    → get_elem? steps at ≡ some step
+    → is_step (from + at) step ≡ true
+step_found _ _ [] _ _ e = absurd (cc only e)
+step_found from zero (_ ∷ rest) step fine e =
+    let same : from ≡ from + zero = omega in
+    subst (λ twos. is_step twos step ≡ true) same (grind_qf only (fine, e))
+step_found from (suc at) (_ ∷ rest) step fine e =
+    let next : suc from + at ≡ from + suc at = omega in
+    subst (λ twos. is_step twos step ≡ true) next (step_found (suc from) at rest step (grind_qf only fine) e)
+
+pub step_is : (twos step : ℕ)
+    → get_elem? table-STEPS-value twos ≡ some step
+    → IsPlaceOf twos (step / 2 ^ 2 + 17) × (bit_and step 3 ≡ twos + power_scale (step / 2 ^ 2 + 17 + 32) - 2209)
+step_is twos step e =
+    let tested = subst (λ q. is_step q step ≡ true) (zero-add twos) (step_found 0 twos table-STEPS-value step refl e) in
+    let last : step % 4 ≡ twos + power_scale (step / 2 ^ 2 + 17 + 32) - 2209 = grind_qf only tested in
+    (record {
+      bounds = (omega only, grind_qf only tested);
+      from = grind_qf only tested;
+      below = grind_qf only tested;
+      shift = grind_qf only tested;
+    }, bit_and-two-pow-sub-one 2 step ∙ last)

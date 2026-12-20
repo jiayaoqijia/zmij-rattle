@@ -1,0 +1,51 @@
+// Copyright 2026 The zmij-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writes a row of floats with commas between them, and proves that each one is there as its shortest text. Then it
+//! reads a text again, and proves that the float is still the same.
+
+#![targets("x86_64-linux")]
+
+use zmij::Buffer;
+
+ghost { from Rattle.core.specs.Numbers.F64 use to_bits };
+ghost { from Rattle.zmij.specs use binary64, is_finite };
+
+/// The texts of the floats, with a comma after each but the last.
+#[total]
+pub fn row(values: &[f64]) -> String
+    ensures { result ≡ specs.row values.now }
+{
+    let mut out = String::new();
+    let mut buffer = Buffer::new();
+    let mut is_first = true;
+    for value in values {
+        if !is_first {
+            out.push(',');
+        }
+        is_first = false;
+        out.push_str(buffer.format(*value));
+    }
+    out
+}
+
+/// The float that the standard library reads from the text.
+#[total]
+pub fn read_again(value: f64) -> Option<f64>
+    requires { is_finite binary64 (to_bits value) ≡ true }
+    ensures { result ≡ Some value }
+{
+    let mut buffer = Buffer::new();
+    match buffer.format(value).parse::<f64>() {
+        Ok(float) => Some(float),
+        Err(_) => None,
+    }
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", row(&[0.1 + 0.2, 100.0, 1e23, -0.0, 6.02214076e23, f64::NAN]));
+    println!("{:?}", read_again(0.1));
+    let mut buffer = Buffer::new();
+    println!("{} {}", buffer.format_finite(1.1f32), Buffer::new().format_finite(1.1f32 as f64));
+}

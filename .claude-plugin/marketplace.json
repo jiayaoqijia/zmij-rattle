@@ -1,0 +1,15 @@
+{
+  "name": "zmij-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use zmij-rattle, the shortest decimal text of an f64 or f32 with a proof, for Rattle: 0.3, 1e+23, 5e-324, as the Rust crate zmij writes them, and a proof that the text reads back as the same float.",
+  "plugins": [
+    {
+      "name": "zmij-rattle",
+      "source": "./",
+      "description": "Use zmij-rattle, the shortest decimal text of an f64 or f32 with a proof, for Rattle: 0.3, 1e+23, 5e-324, as the Rust crate zmij writes them, and a proof that the text reads back as the same float."
+    }
+  ]
+}

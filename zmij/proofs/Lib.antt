@@ -1,0 +1,731 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The answers to the goals that the default tactic leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Digits
+pub mod Estimate
+pub mod Lanes
+pub mod Table
+pub mod Text
+pub mod Ties
+pub mod Whole
+pub mod Writing
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.core.specs.Numbers.FloatDigits
+from Rattle.zmij.crate.needs use
+    digits-corrected-returns-else-digits-goal, digits-corrected-returns-goal, digits-find-returns-goal,
+    digits-find-returns-then-is_next-fraction-goal, digits-pad-loop-padded-init-goal,
+    digits-pad-loop-padded-preserved-goal, impl-Buffer-format_finite-from_utf8_unchecked-requires-goal,
+    impl-Float-for-f32-special-returns-goal, impl-Float-for-f32-special-returns-then-bits-ne255-goal,
+    impl-Float-for-f32-write-prove-2-goal, impl-Float-for-f32-write-prove-goal, impl-Float-for-f32-write-returns-goal,
+    impl-Float-for-f32-write-returns-then-fraction-eq0-goal, impl-Float-for-f64-special-returns-goal,
+    impl-Float-for-f64-special-returns-then-bits-ne2047-goal, impl-Float-for-f64-write-prove-2-goal,
+    impl-Float-for-f64-write-prove-goal, impl-Float-for-f64-write-returns-goal,
+    impl-Float-for-f64-write-returns-then-fraction-eq0-goal, table-power_of_ten-returns-goal,
+    table-step_of-returns-goal, text-count_digits-returns-clause-few-goal, text-count_digits-returns-clause-last-goal,
+    text-count_digits-returns-clause-zeros-goal, text-digits16-returns-goal, text-put-returns-goal,
+    text-size_of-returns-goal, text-write-returns-goal, text-write-returns-then-first-le309-goal,
+    text-write-returns-then-not-is_plain-goal, text-write_digits-overflow_sub-first-goal,
+    text-write_digits-returns-goal, text-write_digits-write-requires-clause-unnamed-1-goal,
+    text-write_exponent-returns-clause-few-goal, text-write_exponent-returns-goal, text-write_large-returns-goal,
+    text-write_large-returns-then-count-whole-goal, text-write_small-returns-goal
+from Rattle.zmij.crate.proofs.Digits use pad_first, pad_next, round_down_or_up, tenth
+from Rattle.zmij.crate.proofs.Lanes use
+    all_bytes, both, constant, each_below, in_fours, itself, joined, mask_is, sixteen
+use Rattle.zmij.crate.proofs.Table as tables
+from Rattle.zmij.crate.proofs.Ties use IsLowered, IsTie, corrected, narrow_fits, tie_is
+from Rattle.zmij.specs.Steps use IsDecoded, IsFloat, IsLate, IsPadded
+from Rattle.zmij.crate.proofs.Text use large_is, seventeen, signed, small_is, with_exponent_is
+from Rattle.zmij.crate.proofs.Whole use
+    IsMade, all, few32, fields32, fields64, finite_digits, finite_text, float32, float64, found_more, infinity_is,
+    is_between, is_decoded, is_finite_at, last_is, nan_text, number_is_text, pos_of, ready, ready_more, sign32,
+    sign64, sign_at32, sign_at64, some_number, text_same, zero_text
+from Rattle.zmij.crate.proofs.Writing use
+    count_few, count_last, count_zeros, entry_is, exponent_put, large_part, large_whole, put_is, sign_is, slide,
+    small_put
+from Rattle.zmij.specs use IsNumber, binary32, binary64, number, number_as, sign, text
+from RattleGenerated.Prelude use Bool, cond, false, ltb, true, ◌&&◌
+from RattleIeee.Bits use hid, top
+from native.Bool use eqb, leb
+from native.List use drop, get_or, set, take
+from native.Nat use pow-le-pow_right
+from std.List use map, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto)
+
+pub table-power_of_ten-returns {𝓁} : table-power_of_ten-returns-goal {𝓁}
+table-power_of_ten-returns known =
+    tables.row_is {𝓁} known.args.power (known.args.power - 49) known.element-value.value
+        (omega only known.requires) known.element-value.is
+
+pub table-step_of-returns {𝓁} : table-step_of-returns-goal {𝓁}
+table-step_of-returns known =
+    rw (known.step.is) (tables.step_is {𝓁} known.args.twos known.element-value.value known.element-value.is)
+
+pub digits-pad-loop-padded-init {𝓁} : digits-pad-loop-padded-init-goal {𝓁}
+digits-pad-loop-padded-init known =
+    (subst (λ it. IsPadded known.args.digits known.args.place it known.last.result) (sym padded_is)
+      (subst (IsPadded known.args.digits known.args.place (cond short (known.args.digits * 10) known.args.digits))
+        (sym known.last.is) (pad_first known.args.digits known.args.place short)),
+      small short known.is_short.is padded_is)
+  where
+    short : Bool
+    short = known.is_short.result
+
+    padded_is : known.if-is_short.padded ≡ cond short (known.args.digits * 10) known.args.digits
+    padded_is = elim known.if-is_short.branch [
+      | inl way ↦ cc only (way.if-is_short.is, way.padded.is, way.padded-is)
+      | inr way ↦ cc only (way.if-is_short.is, way.padded-is)
+    ]
+
+    small : (way : Bool)
+        → way ≡ ltb known.args.digits 10000000000000000
+        → known.if-is_short.padded ≡ cond way (known.args.digits * 10) known.args.digits
+        → known.if-is_short.padded < 10 ^ 17
+    small way is value = grind_qf only (known.requires, is, value)
+
+pub digits-pad-loop-padded-preserved {𝓁} : digits-pad-loop-padded-preserved-goal {𝓁}
+digits-pad-loop-padded-preserved known =
+    let next =
+      pad_next known.args.digits known.args.place known.loop-padded.padded known.loop-padded.last known.requires.0
+        known.loop-padded-test.is known.loop-padded.invariant.0 in
+    (rw (sym known.padded.is, sym known.last-2.is) at next, omega only (known.padded.is, known.loop-padded-test.is))
+
+pub digits-find-returns-then-is_next-fraction {𝓁} : digits-find-returns-then-is_next-fraction-goal {𝓁}
+digits-find-returns-then-is_next-fraction known =
+    round_down_or_up known.args.m known.args.is_narrow known.args.twos known.step_of-place.result.0
+        known.power_of_ten-row.result
+      known.step_of-place.result.1 known.scaled.result known.product.result known.whole.result known.fraction.result
+      known.rest.result known.above.result known.if-is_narrow.below known.requires known.step_of-place.ensures.value.0
+      known.power_of_ten-row.ensures.value known.step_of-place.ensures.value.1 known.scaled.is known.product.is
+          known.whole.is
+      known.fraction.is known.rest.is known.above.is below_is
+      known.is_next.result known.is_next.is known.if-is_next-fraction.is
+  where
+    below_is : known.if-is_narrow.below ≡ cond known.args.is_narrow (known.above.result / 2) known.above.result
+    below_is = elim known.if-is_narrow.branch [
+      | inl way ↦ cc only (way.if-is_narrow.is, way.below.is, way.below-is)
+      | inr way ↦ cc only (way.if-is_narrow.is, way.below-is)
+    ]
+
+pub digits-find-returns {𝓁} : digits-find-returns-goal {𝓁}
+digits-find-returns known =
+    tenth known.args.m known.args.is_narrow known.args.twos known.step_of-place.result.0 known.power_of_ten-row.result
+      known.step_of-place.result.1 known.scaled.result known.product.result known.whole.result known.fraction.result
+      known.rest.result known.above.result known.if-is_narrow.below known.requires known.step_of-place.ensures.value.0
+      known.power_of_ten-row.ensures.value known.step_of-place.ensures.value.1 known.scaled.is known.product.is
+          known.whole.is
+      known.fraction.is known.rest.is known.above.is below_is
+      known.tenths.result known.left.result known.if-is_narrow-2.is known.if-fraction-below.is known.if-above-rest.is
+      known.tenths.is known.left.is known.if-left-eq0.is known.if-left-gt18446744073709551596.is
+  where
+    below_is : known.if-is_narrow.below ≡ cond known.args.is_narrow (known.above.result / 2) known.above.result
+    below_is = elim known.if-is_narrow.branch [
+      | inl way ↦ cc only (way.if-is_narrow.is, way.below.is, way.below-is)
+      | inr way ↦ cc only (way.if-is_narrow.is, way.below-is)
+    ]
+
+alone : IsLate 1 309
+alone j size =
+    let cases : (j < 309) ⊎ (309 ≤ j) = omega only in
+    elim cases [
+      | inl fine ↦ fine
+      | inr late ↦ absurd (omega only (size, pow-le-pow_right {n = 10} (omega only) late))
+    ]
+
+pub digits-corrected-returns-else-digits {𝓁} : digits-corrected-returns-else-digits-goal {𝓁}
+digits-corrected-returns-else-digits known = (inl known.in-None.is, omega only, omega only, omega only, alone)
+
+pub digits-corrected-returns {𝓁} : digits-corrected-returns-goal {𝓁}
+digits-corrected-returns known =
+    let pair : (digits, place) ≡ FloatDigits.shortest m is_narrow twos =
+      ap (λ p. (digits, p)) known.place.is ∙ rw known.in-Some.is at known.requires.same in
+    let it = rw less at (corrected m is_narrow twos digits place lowered float pair choice) in
+    (inr it.0, it.1, it.2, omega only (known.place.is, rw known.in-Some.is at known.requires.bounds), it.3)
+  where
+    m : ℕ
+    m = known.args.m
+
+    is_narrow : Bool
+    is_narrow = known.args.is_narrow
+
+    twos : ℕ
+    twos = known.args.twos
+
+    digits : ℕ
+    digits = known.in-Some.field-0.0
+
+    place : ℕ
+    place = known.place.result
+
+    lowered : Bool
+    lowered = known.after-if-is_tie.is_lowered
+
+    less : cond lowered (digits - 1) digits ≡ digits - cond lowered 1 0
+    less = each lowered
+      where
+        each : (way : Bool) → cond way (digits - 1) digits ≡ digits - cond way 1 0
+        each true = refl
+        each false = omega only
+
+    float : IsFloat m is_narrow twos
+    float = known.requires.unnamed-1
+
+    is_tie : Bool
+    is_tie = known.after-if-place-ge309.is_tie
+
+    tie : (is_tie ≡ true → IsTie m twos place) × (is_tie ≡ false → 309 ≤ place → ¬ IsTie m twos place)
+    tie = elim known.after-if-place-ge309.branch [
+      | inl way ↦
+          let zeros = way.trailing_zeros.ensures.value in
+          (λ _. (tie_is m twos place way.trailing_zeros.result way.if-place-ge309.is zeros.zeros
+            (zeros.below_one float.some).1).0
+                  way.if-twos-eq1382.is,
+            λ never. absurd (cc only (never, way.is_tie-is)))
+      | inr way ↦
+          (λ never. absurd (cc only (never, way.is_tie-is)),
+            λ _ late other. elim way.not-then-place-ge309.branch [
+              | inl early ↦ omega only (late, early.if-place-ge309.is)
+              | inr other_sum ↦
+                  let zeros = other_sum.trailing_zeros.ensures.value in
+                  other_sum.if-twos-eq1382.is
+                    ((tie_is m twos place other_sum.trailing_zeros.result late zeros.zeros
+                      (zeros.below_one float.some).1).1 other)
+            ])
+    ]
+
+    choice : IsLowered m is_narrow twos place digits lowered
+    choice = elim known.after-if-is_tie.branch [
+      | inl way ↦
+          (λ _. (tie.0 way.if-is_tie.is, way.if-digits-eq1.is, λ narrow. elim way.after-if-not-is_narrow.branch [
+                | inl wide ↦ absurd (cc only (narrow, wide.if-not-is_narrow.is))
+                | inr far ↦
+                    (narrow_fits twos place far.step_of.result.0 (float.narrow narrow).2 far.step_of.ensures.value.0).0
+                      far.if-place-step_of.is
+              ]),
+            λ never. absurd (cc only (never, way.is_lowered-is)))
+      | inr way ↦
+          (λ never. absurd (cc only (never, way.is_lowered-is)),
+            λ _ late other odd. elim way.not-then-is_tie.branch [
+              | inl untied ↦ absurd (tie.1 untied.if-is_tie.is late other)
+              | inr rest ↦ elim rest [
+                  | inl even ↦ absurd (even.if-digits-eq1.is odd)
+                  | inr near ↦
+                      (near.if-not-is_narrow.is,
+                        (narrow_fits twos place near.step_of.result.0 (float.narrow near.if-not-is_narrow.is).2
+                          near.step_of.ensures.value.0).1 near.if-place-step_of.is)
+                ]
+            ])
+    ]
+
+-- ---- Text
+
+pub text-put-returns {𝓁} : text-put-returns-goal {𝓁}
+text-put-returns known =
+    put_is known.args.out.old known.split_at_mut.result.0.old known.split_at_mut.result.1.old known.args.out.new
+      known.borrow-copy_to_slice.new known.args.bytes known.args.at
+      (known.split_at_mut.ensures.front ∙ ap (take known.args.at) known.as_mut_slice.ensures.before)
+      (known.split_at_mut.ensures.rest ∙ ap (drop known.args.at) known.as_mut_slice.ensures.before)
+      known.copy_to_slice.ensures.value
+      (known.as_mut_slice.ensures.after ∙ known.end-value-2 ∙ known.split_at_mut.ensures.writes_back
+        ∙ ap₂ ◌++◌ known.end-value.0 known.end-value.1.0)
+
+pub text-digits16-returns {𝓁} : text-digits16-returns-goal {𝓁}
+text-digits16-returns known =
+    let times = λ (bits x y : ℕ). x * y % 2 ^ bits in
+    let over = λ (bits x y : ℕ). x / 2 ^ (y % bits) in
+    let plus = λ (bits x y : ℕ). (x + y) % 2 ^ bits in
+    let eights = known.from_array-eights.result in
+    let two = known.from_array-eights.range-length in
+    let high =
+      both (over 64)
+        (both (times 64) (itself eights)
+          (constant eights _ 2 3518437209 two known.splat.ensures.value) known.mul.ensures.value)
+        (constant eights _ 2 45 two known.splat-2.ensures.value) known.shr-high.ensures.value in
+    let in_four =
+      both (plus 64) (itself eights)
+        (both (times 64) high
+          (constant eights _ 2 (2 ^ 32 - 10000) two known.splat-3.ensures.value) known.mul-2.ensures.value)
+        known.add.ensures.value in
+    let fours = known.from_le_bytes-fours.result in
+    let four = known.from_le_bytes-fours.range-length in
+    let low =
+      both bit_and (itself fours)
+          (constant fours _ 4 0x3fff four known.splat-4.ensures.value) known.bitand.ensures.value in
+    let high =
+      both (over 32)
+        (both (times 32) low (constant fours _ 4 5243 four known.splat-5.ensures.value) known.mul-3.ensures.value)
+        (constant fours _ 4 19 four known.splat-6.ensures.value) known.shr-high-2.ensures.value in
+    let in_two =
+      both (plus 32) (itself fours)
+        (both (times 32) high
+          (constant fours _ 4 (2 ^ 16 - 100) four known.splat-7.ensures.value) known.mul-4.ensures.value)
+        known.add-2.ensures.value in
+    let twos = known.from_le_bytes-twos.result in
+    let eight = known.from_le_bytes-twos.range-length in
+    let high =
+      both (over 16)
+        (both (times 16) (itself twos)
+          (constant twos _ 8 103 eight known.splat-8.ensures.value) known.mul-5.ensures.value)
+        (constant twos _ 8 10 eight known.splat-9.ensures.value) known.shr-high-3.ensures.value in
+    let in_one =
+      both (plus 16)
+        (both (plus 16) (itself twos)
+          (both (times 16) high
+            (constant twos _ 8 (2 ^ 8 - 10) eight known.splat-10.ensures.value) known.mul-6.ensures.value)
+          known.add-3.ensures.value)
+        (constant twos _ 8 0x3030 eight known.splat-11.ensures.value) known.add-4.ensures.value in
+    sixteen known.args.front known.args.back known.to_le_bytes.result fours known.to_le_bytes-2.result twos
+      known.to_le_bytes-ones.result known.swizzle_dyn.result known.requires.0 known.requires.1
+      (joined 8 known.add.result known.to_le_bytes.result
+          (omega only (known.to_le_bytes.range-length, known.add.range-length))
+          (λ i less. known.to_le_bytes.ensures.value i (omega only (less, known.add.range-length)))
+        ∙ ap (all_bytes 8) in_four
+        ∙ ap (λ lanes. all_bytes 8 (map in_fours lanes)) known.from_array-eights.ensures.value)
+      four
+      (each_below (2 ^ 32) fours λ i less. known.from_le_bytes-fours.range-lanes i (omega only (less, four)))
+      (joined 4 fours known.to_le_bytes.result (omega only (known.to_le_bytes.range-length, four))
+        λ i less. known.from_le_bytes-fours.ensures.value i (omega only (less, four)))
+      (joined 4 known.add-2.result known.to_le_bytes-2.result
+          (omega only (known.to_le_bytes-2.range-length, known.add-2.range-length))
+          (λ i less. known.to_le_bytes-2.ensures.value i (omega only (less, known.add-2.range-length)))
+        ∙ ap (all_bytes 4) in_two)
+      eight
+      (each_below (2 ^ 16) twos λ i less. known.from_le_bytes-twos.range-lanes i (omega only (less, eight)))
+      (joined 2 twos known.to_le_bytes-2.result (omega only (known.to_le_bytes-2.range-length, eight))
+        λ i less. known.from_le_bytes-twos.ensures.value i (omega only (less, eight)))
+      (joined 2 known.add-4.result known.to_le_bytes-ones.result
+          (omega only (known.to_le_bytes-ones.range-length, known.add-4.range-length))
+          (λ i less. known.to_le_bytes-ones.ensures.value i (omega only (less, known.add-4.range-length)))
+        ∙ ap (all_bytes 2) in_one)
+      (known.swizzle_dyn.ensures.value
+        ∙ ap (map (λ i. get_or known.to_le_bytes-ones.result i 0)) known.from_array.ensures.value)
+
+pub text-count_digits-returns-clause-few {𝓁} : text-count_digits-returns-clause-few-goal {𝓁}
+text-count_digits-returns-clause-few known =
+    count_few known.args.digits known.to_bitmask.result known.leading_zeros.result
+      (mask_is known.args.digits _ _ _ known.ranges.digits-length known.splat.ensures.value
+          known.simd_ne.ensures.value known.to_bitmask.ensures.bits)
+      (omega only known.to_bitmask.ensures.fits) known.leading_zeros.ensures.value
+
+pub text-count_digits-returns-clause-zeros {𝓁} : text-count_digits-returns-clause-zeros-goal {𝓁}
+text-count_digits-returns-clause-zeros known i past _ =
+    count_zeros known.args.digits known.to_bitmask.result known.leading_zeros.result
+      (mask_is known.args.digits _ _ _ known.ranges.digits-length known.splat.ensures.value
+          known.simd_ne.ensures.value known.to_bitmask.ensures.bits)
+      (omega only known.to_bitmask.ensures.fits) known.leading_zeros.ensures.value i past
+
+pub text-count_digits-returns-clause-last {𝓁} : text-count_digits-returns-clause-last-goal {𝓁}
+text-count_digits-returns-clause-last known =
+    count_last known.args.digits known.to_bitmask.result known.leading_zeros.result
+      (mask_is known.args.digits _ _ _ known.ranges.digits-length known.splat.ensures.value
+          known.simd_ne.ensures.value known.to_bitmask.ensures.bits)
+      (omega only known.to_bitmask.ensures.fits) known.leading_zeros.ensures.value
+
+pub text-size_of-returns {𝓁} : text-size_of-returns-goal {𝓁}
+text-size_of-returns known = tables.size_is {𝓁} known.args.size known.element-value.value known.element-value.is
+
+pub text-write_large-returns-then-count-whole {𝓁} : text-write_large-returns-then-count-whole-goal {𝓁}
+text-write_large-returns-then-count-whole known =
+    ap (take (known.args.at + 3 + known.args.whole)) known.end-out
+    ∙ large_whole known.args.out.old known.args.digits known.args.at known.args.lead known.ranges.out-length
+        known.requires.0
+        known.ranges.digits-length known.borrow-put.new known.ranges-returned-out.out-length known.args.count
+          known.requires.1
+        known.args.whole known.requires.2 known.put.ensures.value known.if-count-whole.is
+
+pub text-write_large-returns {𝓁} : text-write_large-returns-goal {𝓁}
+text-write_large-returns known =
+    large_part known.args.out.old known.args.digits known.args.at known.args.lead known.ranges.out-length
+        known.requires.0
+      known.ranges.digits-length known.borrow-put.new known.ranges-returned-out.out-length known.args.count
+          known.requires.1
+      known.args.whole known.requires.2 known.put.ensures.value known.args.out.new known.swizzle_dyn-slid.result _
+      known.if-count-whole.is slid known.put-2.ensures.value
+  where
+    slid : known.swizzle_dyn-slid.result
+        ≡ map (λ index. get_or known.args.digits index 0) (take 16 (drop known.args.whole slide))
+    slid =
+        known.swizzle_dyn-slid.ensures.value
+        ∙ ap (map (λ index. get_or known.args.digits index 0))
+            (known.from_slice.ensures.value
+              ∙ ap (take 16) (known.split_at.ensures.rest ∙ ap (drop known.args.whole) known.as_slice.ensures.value))
+
+pub text-write_small-returns {𝓁} : text-write_small-returns-goal {𝓁}
+text-write_small-returns known =
+    small_put known.args.out.old known.args.digits known.args.at known.args.lead known.ranges.out-length
+        known.requires.0
+      known.ranges.digits-length known.borrow-put.new known.ranges-returned-out.out-length known.args.count
+          known.requires.1
+      known.args.place known.from_array.result _ known.args.out.new known.requires.2 known.requires.3
+      known.from_array.ensures.value known.put.ensures.value known.put-2.ensures.value
+
+pub text-write_exponent-returns {𝓁} : text-write_exponent-returns-goal {𝓁}
+text-write_exponent-returns known =
+    let sized = known.size_of-x.ensures.value in
+    exponent_put known.args.out.old known.args.digits known.args.at known.args.lead known.ranges.out-length
+        known.requires.0
+      known.ranges.digits-length known.borrow-put.new known.ranges-returned-out.out-length known.args.count
+          known.requires.1
+      known.args.first known.if-count-eq0.end known.if-first-le309.value-field-0 known.if-first-le309.value-field-1
+      known.element-value.value known.element-value-2.value known.element-value-3.value known.element-value-4.value
+      known.size_of-x.result known.args.out.new known.put.ensures.value ends marks sized
+      (entry_is known.size_of-x.result _ _ _ _ sized.all known.element-value.is known.element-value-2.is
+        known.element-value-3.is known.element-value-4.is)
+      known.end-out
+  where
+    ends : (known.args.count ≡ 0 → known.if-count-eq0.end ≡ known.args.at + 1)
+        × (0 < known.args.count → known.if-count-eq0.end ≡ known.args.at + 2 + known.args.count)
+    ends = elim known.if-count-eq0.branch [
+      | inl way ↦ (λ _. way.end-is ∙ way.end.is, λ more. omega only (more, way.if-count-eq0.is))
+      | inr way ↦ (λ none. absurd (way.if-count-eq0.is none), λ _. way.end-is ∙ way.end.is)
+    ]
+
+    marks : (known.args.first ≤ 309
+          → (known.if-first-le309.value-field-0 ≡ 43) × (known.if-first-le309.value-field-1 ≡ 309 - known.args.first))
+        × (309 < known.args.first
+          → (known.if-first-le309.value-field-0 ≡ 45) × (known.if-first-le309.value-field-1 ≡ known.args.first - 309))
+    marks = elim known.if-first-le309.branch [
+      | inl way ↦
+          (λ _. (way.value-field-0-is, way.value-field-1-is), λ late. absurd (omega only (late, way.if-first-le309.is)))
+      | inr way ↦
+          (λ early. absurd (omega only (early, way.if-first-le309.is)),
+            λ _. (way.value-field-0-is, way.value-field-1-is))
+    ]
+
+pub text-write_exponent-returns-clause-few {𝓁} : text-write_exponent-returns-clause-few-goal {𝓁}
+text-write_exponent-returns-clause-few known =
+    let sized = known.size_of-x.ensures.value in
+    let entry =
+      entry_is known.size_of-x.result _ _ _ _ sized.all known.element-value.is known.element-value-2.is
+        known.element-value-3.is known.element-value-4.is in
+    let width : known.element-value-4.value ≤ 3 = rw entry at sized.count in
+    elim known.if-count-eq0.branch [
+      | inl way ↦ omega only (width, way.end-is, way.end.is, known.requires)
+      | inr way ↦ omega only (width, way.end-is, way.end.is, known.requires)
+    ]
+
+pub text-write-returns-then-not-is_plain {𝓁} : text-write-returns-then-not-is_plain-goal {𝓁}
+text-write-returns-then-not-is_plain known n zeros value ends =
+    let it =
+      seventeen known.args.padded known.top.result known.lead.result known.lead-2.result known.digits16-digits.result
+        known.count_digits-count.result
+          (omega only known.requires, omega only known.requires) known.top.is known.lead.is known.lead-2.is
+        known.digits16-digits.ensures.value known.count_digits-count.ensures.few known.count_digits-count.ensures.zeros
+        known.count_digits-count.ensures.last in
+    let sign =
+      ap (λ at. take at (set known.args.out.old 0 45)) known.at.is
+      ∙ sign_is known.args.out.old known.args.is_negative (omega only known.ranges.out-length) in
+    known.write_exponent.ensures.value
+    ∙ ap₂ ◌++◌ sign
+        (sym (with_exponent_is it known.args.first n zeros value ends)
+          ∙ ap (λ plain. number_as plain n (known.args.first + 16 - zeros)) (sym known.if-not-is_plain.is))
+
+pub text-write-returns-then-first-le309 {𝓁} : text-write-returns-then-first-le309-goal {𝓁}
+text-write-returns-then-first-le309 known n zeros value ends =
+    let it =
+      seventeen known.args.padded known.top.result known.lead.result known.lead-2.result known.digits16-digits.result
+        known.count_digits-count.result
+          (omega only known.requires, omega only known.requires) known.top.is known.lead.is known.lead-2.is
+        known.digits16-digits.ensures.value known.count_digits-count.ensures.few known.count_digits-count.ensures.zeros
+        known.count_digits-count.ensures.last in
+    let sign =
+      ap (λ at. take at (set known.args.out.old 0 45)) known.at.is
+      ∙ sign_is known.args.out.old known.args.is_negative (omega only known.ranges.out-length) in
+    signed known.write_large.ensures.value sign
+      (ap (λ plain. number_as plain n (known.args.first + 16 - zeros)) known.if-not-is_plain.is
+        ∙ large_is it known.args.first n zeros value ends (309 - known.args.first)
+            (omega only (known.requires.plain known.if-not-is_plain.is)) (omega only known.if-first-le309.is))
+
+pub text-write-returns {𝓁} : text-write-returns-goal {𝓁}
+text-write-returns known n zeros value ends =
+    let it =
+      seventeen known.args.padded known.top.result known.lead.result known.lead-2.result known.digits16-digits.result
+        known.count_digits-count.result
+          (omega only known.requires, omega only known.requires) known.top.is known.lead.is known.lead-2.is
+        known.digits16-digits.ensures.value known.count_digits-count.ensures.few known.count_digits-count.ensures.zeros
+        known.count_digits-count.ensures.last in
+    let sign =
+      ap (λ at. take at (set known.args.out.old 0 45)) known.at.is
+      ∙ sign_is known.args.out.old known.args.is_negative (omega only known.ranges.out-length) in
+    signed known.write_small.ensures.value sign
+      (ap (λ plain. number_as plain n (known.args.first + 16 - zeros)) known.if-not-is_plain.is
+        ∙ small_is it known.args.first n zeros value ends (known.args.first - 309) (omega only known.if-first-le309.is)
+            (omega only known.if-first-le309.is))
+
+pub text-write_digits-returns {𝓁} : text-write_digits-returns-goal {𝓁}
+text-write_digits-returns known n zeros value ends =
+    text_same it size.0 size.1 known.first.result known.args.from known.args.to n zeros known.first.is
+      (last_is it size.0 size.1 known.requires.unnamed-1).0 value ends
+      (known.write.ensures.value n
+          (zeros + it.more) (all it size.0 size.1 known.first.result known.args.from known.args.to n zeros
+            known.first.is (last_is it size.0 size.1 known.requires.unnamed-1).0 value ends) ends)
+      plain
+  where
+    it : IsPadded known.args.digits known.args.place known.pad-padded.result.0 known.pad-padded.result.1
+    it = known.pad-padded.ensures.value
+
+    size : (10 ^ 16 ≤ known.pad-padded.result.0) × (known.pad-padded.result.0 < 10 ^ 17)
+    size = known.pad-padded.ensures.size
+
+    plain : known.after-if-first-from.value
+        ≡ (leb known.args.from known.first.result && leb known.first.result known.args.to)
+    plain = elim known.after-if-first-from.branch [
+      | inl way ↦ way.value-is
+          ∙ sym ((is_between known.args.from known.args.to known.first.result).0
+            (way.if-first-from.is, way.if-first-to.is))
+      | inr way ↦ elim way.not-then-first-from.branch [
+          | inl early ↦ way.value-is
+            ∙ sym ((is_between known.args.from known.args.to known.first.result).1 (inl early.if-first-from.is))
+          | inr late ↦ way.value-is
+            ∙ sym ((is_between known.args.from known.args.to known.first.result).1 (inr late.if-first-to.is))
+        ]
+    ]
+
+pub text-write_digits-overflow_sub-first {𝓁} : text-write_digits-overflow_sub-first-goal {𝓁}
+text-write_digits-overflow_sub-first known =
+    omega only
+      (last_is known.pad-padded.ensures.value known.pad-padded.ensures.size.0 known.pad-padded.ensures.size.1
+          known.requires.unnamed-1).0
+
+pub text-write_digits-write-requires-clause-unnamed-1 {𝓁} : text-write_digits-write-requires-clause-unnamed-1-goal {𝓁}
+text-write_digits-write-requires-clause-unnamed-1 known =
+    let size = known.pad-padded.ensures.size in
+    let last = last_is known.pad-padded.ensures.value size.0 size.1 known.requires.unnamed-1 in
+    (size.0, size.1, omega only (last.1, known.first.is))
+
+-- ---- The interface
+
+pub impl-Buffer-format_finite-from_utf8_unchecked-requires {𝓁} :
+    impl-Buffer-format_finite-from_utf8_unchecked-requires-goal {𝓁}
+impl-Buffer-format_finite-from_utf8_unchecked-requires generics known =
+    number_is_text _ _
+      (subst (IsNumber _) (sym known.split_at.ensures.front) known.write-end.ensures.number)
+
+pub impl-Float-for-f64-special-returns-then-bits-ne2047 {𝓁} :
+    impl-Float-for-f64-special-returns-then-bits-ne2047-goal {𝓁}
+impl-Float-for-f64-special-returns-then-bits-ne2047 known =
+    let fields = fields64 known.to_bits-bits.result _ _ refl refl in
+    rw (← known.to_bits-bits.ensures.value)
+        (is_finite_at binary64 known.to_bits-bits.result λ same. known.if-bits-ne2047.is (sym fields.0 ∙ same))
+
+pub impl-Float-for-f64-special-returns {𝓁} : impl-Float-for-f64-special-returns-goal {𝓁}
+impl-Float-for-f64-special-returns known =
+    let bits = known.to_bits-bits.result in
+    let fields = fields64 bits _ _ refl refl in
+    let ones = fields.0 ∙ known.if-bits-ne2047.is in
+    let signed = sign_at64 bits (omega only known.to_bits-bits.range) in
+    rw (← known.to_bits-bits.ensures.value) (elim known.if-bits-ne0.branch [
+      | inl way ↦ rw way.value-is (sym (nan_text binary64 bits ones λ same. way.if-bits-ne0.is (sym fields.1 ∙ same)))
+      | inr way ↦
+          let same = fields.1 ∙ way.if-bits-ne0.is in
+          elim way.if-bits-eq1.branch [
+            | inl near ↦ rw (way.value-is,
+              near.value-is) (infinity_is binary64 bits true (signed.0 near.if-bits-eq1.is) ones same)
+            | inr near ↦ rw (way.value-is,
+              near.value-is) (infinity_is binary64 bits false (signed.1 near.if-bits-eq1.is) ones same)
+          ]
+    ])
+
+pub impl-Float-for-f64-write-returns-then-fraction-eq0 {𝓁} : impl-Float-for-f64-write-returns-then-fraction-eq0-goal {𝓁}
+impl-Float-for-f64-write-returns-then-fraction-eq0 known =
+    let bits = known.to_bits-bits.result in
+    let fields = fields64 bits _ _ refl refl in
+    record {
+      finite = λ _.
+          known.write_zero.ensures.value
+          ∙ ap (λ it. it ++ [ 48, 46, 48 ]) (sign64 bits (omega only known.to_bits-bits.range))
+          ∙ sym (zero_text binary64 bits (fields.0 ∙ known.if-field-eq0.is) (fields.1 ∙ known.if-fraction-eq0.is))
+          ∙ ap (text binary64) known.to_bits-bits.ensures.value;
+      number = (eqb (bits / 2 ^ 63) 1, 0, 309, known.write_zero.ensures.value);
+      few = known.write_zero.ensures.few;
+    }
+
+pub impl-Float-for-f64-write-prove {𝓁} : impl-Float-for-f64-write-prove-goal {𝓁}
+impl-Float-for-f64-write-prove known =
+    (float64 field fraction (omega only fields.0) (omega only fields.1) made,
+      subst
+        (λ it. IsDecoded binary64 it known.if-field-eq0-2.value-field-0 known.after-if-fraction-eq0.is_narrow
+          known.if-field-eq0-2.value-field-1)
+        known.to_bits-bits.ensures.value (is_decoded binary64 bits field fraction _ _ _ fields made))
+  where
+    bits : ℕ
+    bits = known.to_bits-bits.result
+
+    field : ℕ
+    field = bit_and (bits / 2 ^ 52) 2047
+
+    fraction : ℕ
+    fraction = bit_and bits 4503599627370495
+
+    fields : (bits % top binary64 / hid binary64 ≡ field) × (bits % hid binary64 ≡ fraction)
+    fields = fields64 bits field fraction refl refl
+
+    made : IsMade binary64 field fraction known.if-field-eq0-2.value-field-0 known.after-if-fraction-eq0.is_narrow
+        known.if-field-eq0-2.value-field-1
+    made =
+        (elim known.if-field-eq0-2.branch [
+            | inl way ↦
+                let some : 0 < fraction = elim known.not-then-field-eq0.branch [
+                    | inl other ↦ absurd (other.if-field-eq0.is way.if-field-eq0-2.is)
+                    | inr other ↦ pos_of other.if-fraction-eq0.is
+                  ] in
+                inl (way.if-field-eq0-2.is, some, way.value-field-0-is, way.value-field-1-is)
+            | inr way ↦
+                let more = pos_of way.if-field-eq0-2.is in
+                inr (more, way.value-field-0-is, omega only (way.value-field-1-is, more))
+          ],
+          elim known.after-if-fraction-eq0.branch [
+            | inl way ↦ inl (way.if-fraction-eq0-2.is, way.if-field-gt1.is, way.is_narrow-is)
+            | inr way ↦ inr
+                (elim way.not-then-fraction-eq0.branch [
+                    | inl other ↦ inl other.if-fraction-eq0-2.is
+                    | inr other ↦ inr other.if-field-gt1.is
+                  ],
+                  way.is_narrow-is)
+          ])
+
+pub impl-Float-for-f64-write-prove-2 {𝓁} : impl-Float-for-f64-write-prove-2-goal {𝓁}
+impl-Float-for-f64-write-prove-2 known = elim known.match-find.branch [
+  | inl way ↦
+      let it = rw way.in-Some.is at known.find.ensures.value in
+      rw (way.value-field-0-is, way.value-field-1-is) (ready known.prove.0 it.0 it.1 it.2 it.3, λ _. it.0)
+  | inr way ↦
+      let it = way.exact64-digits.ensures in
+      rw (way.value-field-0-is, way.value-field-1-is)
+        (record { some = it.size.0; small = it.size.1; late = it.size.3; place_is = inl it.size.2 },
+          λ finite. finite_digits known.prove.1 finite it.found)
+]
+
+pub impl-Float-for-f64-write-returns {𝓁} : impl-Float-for-f64-write-returns-goal {𝓁}
+impl-Float-for-f64-write-returns known =
+    record {
+      finite = λ finite.
+          let found = known.prove-2.1 finite in
+          known.write_digits.ensures.value found.digits found.zeros found.padded found.ends
+          ∙ ap (λ it. it ++ number binary64 found.digits (known.match-find.value-field-1 - found.zeros))
+              (sign64 known.to_bits-bits.result (omega only known.to_bits-bits.range)
+                ∙ ap (sign binary64) known.to_bits-bits.ensures.value)
+          ∙ sym (finite_text known.prove.1 found finite);
+      number = some_number binary64
+          (eqb (known.to_bits-bits.result / 2 ^ 63) 1) _ _ _ known.prove-2.0.some known.write_digits.ensures.value;
+      few = known.write_digits.ensures.few;
+    }
+
+pub impl-Float-for-f32-special-returns-then-bits-ne255 {𝓁} : impl-Float-for-f32-special-returns-then-bits-ne255-goal {𝓁}
+impl-Float-for-f32-special-returns-then-bits-ne255 known =
+    let fields = fields32 known.to_bits-bits.result _ _ refl refl in
+    rw (← known.to_bits-bits.ensures.value)
+        (is_finite_at binary32 known.to_bits-bits.result λ same. known.if-bits-ne255.is (sym fields.0 ∙ same))
+
+pub impl-Float-for-f32-special-returns {𝓁} : impl-Float-for-f32-special-returns-goal {𝓁}
+impl-Float-for-f32-special-returns known =
+    let bits = known.to_bits-bits.result in
+    let fields = fields32 bits _ _ refl refl in
+    let ones = fields.0 ∙ known.if-bits-ne255.is in
+    let signed = sign_at32 bits (omega only known.to_bits-bits.range) in
+    rw (← known.to_bits-bits.ensures.value) (elim known.if-bits-ne0.branch [
+      | inl way ↦ rw way.value-is (sym (nan_text binary32 bits ones λ same. way.if-bits-ne0.is (sym fields.1 ∙ same)))
+      | inr way ↦
+          let same = fields.1 ∙ way.if-bits-ne0.is in
+          elim way.if-bits-eq1.branch [
+            | inl near ↦ rw (way.value-is,
+              near.value-is) (infinity_is binary32 bits true (signed.0 near.if-bits-eq1.is) ones same)
+            | inr near ↦ rw (way.value-is,
+              near.value-is) (infinity_is binary32 bits false (signed.1 near.if-bits-eq1.is) ones same)
+          ]
+    ])
+
+pub impl-Float-for-f32-write-returns-then-fraction-eq0 {𝓁} : impl-Float-for-f32-write-returns-then-fraction-eq0-goal {𝓁}
+impl-Float-for-f32-write-returns-then-fraction-eq0 known =
+    let bits = known.bits.result in
+    let fields = fields32 bits _ _ refl refl in
+    record {
+      finite = λ _.
+          known.write_zero.ensures.value
+          ∙ ap (λ it. it ++ [ 48, 46, 48 ]) (sign32 bits (omega only (known.bits.is, known.to_bits.range)))
+          ∙ sym (zero_text binary32 bits (fields.0 ∙ known.if-field-eq0.is) (fields.1 ∙ known.if-fraction-eq0.is))
+          ∙ ap (text binary32) (known.bits.is ∙ known.to_bits.ensures.value);
+      number = (eqb (bits / 2 ^ 31) 1, 0, 309, known.write_zero.ensures.value);
+      few = known.write_zero.ensures.few;
+    }
+
+pub impl-Float-for-f32-write-prove {𝓁} : impl-Float-for-f32-write-prove-goal {𝓁}
+impl-Float-for-f32-write-prove known =
+    (float32 field fraction (omega only fields.0) (omega only fields.1) made,
+      subst
+        (λ it. IsDecoded binary32 it known.if-field-eq0-2.value-field-0 known.after-if-fraction-eq0.is_narrow
+          known.if-field-eq0-2.value-field-1)
+        (known.bits.is ∙ known.to_bits.ensures.value) (is_decoded binary32 bits field fraction _ _ _ fields made))
+  where
+    bits : ℕ
+    bits = known.bits.result
+
+    field : ℕ
+    field = bit_and (bits / 2 ^ 23) 255
+
+    fraction : ℕ
+    fraction = bit_and bits 8388607
+
+    fields : (bits % top binary32 / hid binary32 ≡ field) × (bits % hid binary32 ≡ fraction)
+    fields = fields32 bits field fraction refl refl
+
+    made : IsMade binary32 field fraction known.if-field-eq0-2.value-field-0 known.after-if-fraction-eq0.is_narrow
+        known.if-field-eq0-2.value-field-1
+    made =
+        (elim known.if-field-eq0-2.branch [
+            | inl way ↦
+                let some : 0 < fraction = elim known.not-then-field-eq0.branch [
+                    | inl other ↦ absurd (other.if-field-eq0.is way.if-field-eq0-2.is)
+                    | inr other ↦ pos_of other.if-fraction-eq0.is
+                  ] in
+                inl (way.if-field-eq0-2.is, some, way.value-field-0-is, way.value-field-1-is)
+            | inr way ↦
+                let more = pos_of way.if-field-eq0-2.is in
+                inr (more, way.value-field-0-is, omega only (way.value-field-1-is, more))
+          ],
+          elim known.after-if-fraction-eq0.branch [
+            | inl way ↦ inl (way.if-fraction-eq0-2.is, way.if-field-gt1.is, way.is_narrow-is)
+            | inr way ↦ inr
+                (elim way.not-then-fraction-eq0.branch [
+                    | inl other ↦ inl other.if-fraction-eq0-2.is
+                    | inr other ↦ inr other.if-field-gt1.is
+                  ],
+                  way.is_narrow-is)
+          ])
+
+pub impl-Float-for-f32-write-prove-2 {𝓁} : impl-Float-for-f32-write-prove-2-goal {𝓁}
+impl-Float-for-f32-write-prove-2 known = elim known.match-find.branch [
+  | inl way ↦
+      let it = rw way.in-Some.is at known.find.ensures.value in
+      rw (way.value-field-0-is,
+          way.value-field-1-is) (ready_more known.prove.0 it.0 it.1 it.2 it.3 (few32 known.prove.1),
+            λ _. found_more known.prove.0 8 it.0)
+  | inr way ↦
+      let it = way.exact32-digits.ensures in
+      rw (way.value-field-0-is, way.value-field-1-is)
+        (record { some = it.size.0; small = it.size.1; late = it.size.3; place_is = inl it.size.2 },
+          λ finite. finite_digits known.prove.1 finite it.found)
+]
+
+pub impl-Float-for-f32-write-returns {𝓁} : impl-Float-for-f32-write-returns-goal {𝓁}
+impl-Float-for-f32-write-returns known =
+    record {
+      finite = λ finite.
+          let found = known.prove-2.1 finite in
+          known.write_digits.ensures.value found.digits found.zeros found.padded found.ends
+          ∙ ap (λ it. it ++ number binary32 found.digits (known.match-find.value-field-1 - found.zeros))
+              (sign32 known.bits.result (omega only (known.bits.is, known.to_bits.range))
+                ∙ ap (sign binary32) (known.bits.is ∙ known.to_bits.ensures.value))
+          ∙ sym (finite_text known.prove.1 found finite);
+      number = some_number binary32
+          (eqb (known.bits.result / 2 ^ 31) 1) _ _ _ known.prove-2.0.some known.write_digits.ensures.value;
+      few = known.write_digits.ensures.few;
+    }

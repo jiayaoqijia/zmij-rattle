@@ -1,0 +1,379 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The last digits of a number, and the text that they make.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use digit, digits_within, of_natural
+from Rattle.core.specs.Numbers.FloatDigits use last_digits
+from Rattle.zmij.specs use number_as, with_exponent
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, drop-append_of_le, drop_of_length-le, get_or, get_or-append, get_or-append_right, get_or-replicate, length,
+    length-append, length-take_of_le, replicate, take, take-append_of_le, take_of_length-le
+from native.Nat use
+    add-mul-mod_self_right, div-add-mod', div-div-eq-div-mul, div-eq_of_eq-mul_left, div-eq_of_lt, div-lt_iff_lt-mul,
+    le-div_iff_mul-le, le_of_mul-le-mul_right, lt_of_mul-lt-mul_right, mod-eq_of_lt, mul-le-mul_right, mul-mod_left,
+    one-le-pow, pow-add, pow-le-pow_right, pow-suc, pow-succ'
+from std.Bool use cond, false, true
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The last digits
+
+pub length-last_digits : (count n : ℕ) → length (last_digits count n) ≡ count
+length-last_digits zero _ = refl
+length-last_digits (suc count) n =
+    length-append (last_digits count (n / 10)) [ digit (n % 10) ] ∙ omega only (length-last_digits count (n / 10))
+
+pub last_digits-split : (front back n : ℕ)
+    → last_digits (front + back) n ≡ last_digits front (n / 10 ^ back) ++ last_digits back n
+last_digits-split front zero n =
+    ap (λ count. last_digits count n) {x = front + 0} {y = front} (omega only)
+    ∙ ap (λ x. last_digits front x) {x = n} {y = n / 10 ^ 0} (omega only)
+    ∙ sym (append-nil _)
+last_digits-split front (suc back) n =
+    ap (λ count. last_digits count n) {x = front + suc back} {y = suc (front + back)} (omega only)
+    ∙ ap (λ it. it ++ [ digit (n % 10) ])
+        (last_digits-split front back (n / 10)
+          ∙ ap (λ x. last_digits front x ++ last_digits back (n / 10)) (shift n back))
+    ∙ append_assoc (last_digits front (n / 10 ^ suc back)) (last_digits back (n / 10)) [ digit (n % 10) ]
+  where
+    shift : (n back : ℕ) → n / 10 / 10 ^ back ≡ n / 10 ^ suc back
+    shift n back = div-div-eq-div-mul n 10 (10 ^ back) ∙ ap (λ k. n / k) (sym (pow-succ' 10 back))
+
+-- They don't see the digits in front.
+pub last_digits-low : (count n : ℕ) → last_digits count (n % 10 ^ count) ≡ last_digits count n
+last_digits-low zero _ = refl
+last_digits-low (suc count) n =
+    let t = 10 ^ count in
+    let m = 10 ^ suc count in
+    let tens : m ≡ t * 10 = pow-suc 10 count in
+    let some : 0 < t = one-le-pow count 10 (omega only) in
+    let parts = div-add-mod' n m in
+    let wide : n / m * m ≡ n / m * t * 10 = omega only (ap (λ x. n / m * x) tens) in
+    let rest : n % m / 10 < t = omega only (tens, some) in
+    let front : n % m / 10 ≡ n / 10 % t =
+      let whole : n / 10 ≡ n % m / 10 + n / m * t = omega only (parts, wide) in
+      sym (ap (λ x. x % t) whole ∙ add-mul-mod_self_right (n % m / 10) (n / m) t ∙ mod-eq_of_lt rest) in
+    let last : n % m % 10 ≡ n % 10 = omega only (parts, wide) in
+    ap₂ (λ a b. a ++ [ digit b ]) (ap (last_digits count) front ∙ last_digits-low count (n / 10)) last
+
+-- The text of a number has no zeros in front.
+pub natural_is : (fuel count n : ℕ)
+    → n ≤ fuel
+    → 10 ^ count ≤ n
+    → n < 10 ^ suc count
+    → digits_within fuel n ≡ last_digits (suc count) n
+natural_is zero count n small from _ = absurd (omega only (small, from, one-le-pow count 10 (omega only)))
+natural_is (suc fuel) zero n small from below =
+    let short : ltb n 10 ≡ true = grind_qf only below in
+    rw short refl
+natural_is (suc fuel) (suc count) n small from below =
+    let some = one-le-pow count 10 (omega only) in
+    let long : ltb n 10 ≡ false =
+      let more : 10 ≤ n = omega only (from, some, pow-suc 10 count) in grind_qf only more in
+    rw long
+      (ap (λ it. it ++ [ digit (n % 10) ])
+        (natural_is fuel count (n / 10) (omega only small) (omega only (from, pow-suc 10 count))
+          (omega only (below, pow-suc 10 (suc count)))))
+
+pub no_digits : (count : ℕ) → last_digits count 0 ≡ replicate count 48
+unfolding replicate
+no_digits zero = refl
+no_digits (suc count) = ap (λ (it : List ℕ). it ++ [ 48 ]) (no_digits count) ∙ back count
+  where
+    back : (count : ℕ) → ◌++◌ {A = ℕ} (replicate count 48) [ 48 ] ≡ 48 ∷ replicate count 48
+    back zero = refl
+    back (suc count) = ap (λ it. 48 ∷ it) (back count)
+
+take_left : (count : ℕ) (front back : List ℕ) → count ≡ length front → take count (front ++ back) ≡ front
+take_left count front back is =
+    take-append_of_le count front back (omega only is) ∙ take_of_length-le front (omega only is)
+
+drop_left : (count : ℕ) (front back : List ℕ) → count ≡ length front → drop count (front ++ back) ≡ back
+drop_left count front back is =
+    drop-append_of_le count front back (omega only is)
+    ∙ ap (λ it. it ++ back) (drop_of_length-le front {i = count} (omega only is))
+
+-- ---- Seventeen digits, of which the last ones may be zeros
+
+mod _ (padded lead : ℕ) (digits : List ℕ) (first : ℕ) (from : 10 ^ 16 ≤ padded) (below : padded < 10 ^ 17)
+    (lead_is : lead ≡ 48 + padded / 10 ^ 16) (digits_are : digits ≡ last_digits 16 padded)
+    (n zeros : ℕ) (value : n * 10 ^ zeros ≡ padded) (ends : 0 < n % 10) where
+  all_are : lead ∷ digits ≡ last_digits 17 padded
+  all_are =
+      ap₂ ◌∷◌ (lead_is ∙ omega only below) digits_are ∙ sym (last_digits-split 1 16 padded)
+
+  few : zeros ≤ 16
+  few =
+      let cases : (zeros ≤ 16) ⊎ (17 ≤ zeros) = omega only in
+      elim cases [
+        | inl fine ↦ fine
+        | inr many ↦
+            let tens = pow-le-pow_right {n = 10} (omega only) many in
+            let least = mul-le-mul_right {m = 1} {n = n} (10 ^ zeros) (omega only ends) in
+            absurd (omega only (tens, least, value, below))
+      ]
+
+  split : (count back : ℕ)
+      → count + back ≡ 17
+      → lead ∷ digits ≡ last_digits count (padded / 10 ^ back) ++ last_digits back padded
+  split count back sum =
+      all_are ∙ ap (λ k. last_digits k padded) {x = 17} {y = count + back} (sym sum)
+          ∙ last_digits-split count back padded
+
+  take_front : (count back : ℕ) → count + back ≡ 17
+        → take count (lead ∷ digits) ≡ last_digits count (padded / 10 ^ back)
+  take_front count back sum =
+      ap (take count) (split count back sum)
+      ∙ take_left count (last_digits count (padded / 10 ^ back)) (last_digits back padded)
+          (sym (length-last_digits count (padded / 10 ^ back)))
+
+  -- The first digits, up to some place, as a number.
+  front : (count : ℕ) → count ≤ 16 → of_natural (padded / 10 ^ (16 - count)) ≡ take (suc count) (lead ∷ digits)
+  front count small =
+      let back = 16 - count in
+      let whole : 10 ^ 16 ≡ 10 ^ count * 10 ^ back =
+        ap (λ e. 10 ^ e) {x = 16} {y = count + back} (omega only small) ∙ pow-add 10 count back in
+      let low : 10 ^ count ≤ padded / 10 ^ back =
+        (le-div_iff_mul-le (one-le-pow back 10 (omega only))).1 (omega only (whole, from)) in
+      let high : padded / 10 ^ back < 10 ^ suc count =
+        (div-lt_iff_lt-mul (one-le-pow back 10 (omega only))).1
+          (omega only (whole, below, ap (λ x. x * 10 ^ back) (pow-suc 10 count))) in
+      natural_is (padded / 10 ^ back) count (padded / 10 ^ back) (omega only) low high
+      ∙ sym (take_front (suc count) back (omega only small))
+
+  n_is : n ≡ padded / 10 ^ zeros
+  n_is = sym (div-eq_of_eq-mul_left (one-le-pow zeros 10 (omega only)) (sym value))
+
+  pub natural : of_natural n ≡ lead ∷ take (16 - zeros) digits
+  natural =
+      ap of_natural
+        (n_is ∙ ap (λ k. padded / 10 ^ k) {x = zeros} {y = 16 - (16 - zeros)} (omega only few))
+      ∙ front (16 - zeros) (omega only)
+
+  length-digits : length digits ≡ 16
+  length-digits = ap length digits_are ∙ length-last_digits 16 padded
+
+  pub exponent : number_as false n (first + 16 - zeros) ≡ with_exponent (lead ∷ take (16 - zeros) digits) first
+  exponent =
+      let count : length (take (16 - zeros) digits) ≡ 16 - zeros =
+        length-take_of_le (16 - zeros) digits (omega only length-digits) in
+      rw natural
+        (ap (with_exponent (lead ∷ take (16 - zeros) digits))
+          {x = first + 16 - zeros + 1 - suc (length (take (16 - zeros) digits))} {y = first} (omega only (count, few)))
+
+  back_is : (whole places : ℕ)
+      → whole + places + zeros ≡ 16
+      → take places (drop whole digits) ≡ last_digits places n
+  back_is whole places sum =
+      let first_split : digits
+        ≡ last_digits whole (padded / 10 ^ (places + zeros)) ++ last_digits (places + zeros) padded =
+        digits_are ∙ ap (λ k. last_digits k padded) {x = 16} {y = whole + (places + zeros)} (omega only sum)
+        ∙ last_digits-split whole (places + zeros) padded in
+      let after : drop whole digits ≡ last_digits places (padded / 10 ^ zeros) ++ last_digits zeros padded =
+        ap (drop whole) first_split
+        ∙ drop_left whole _ (last_digits (places + zeros) padded) (sym (length-last_digits whole _))
+        ∙ last_digits-split places zeros padded in
+      ap (take places) after
+      ∙ take_left places _ (last_digits zeros padded) (sym (length-last_digits places _))
+      ∙ ap (last_digits places) (sym n_is)
+
+  pub large : (whole : ℕ)
+      → whole ≤ 15
+      → first + whole ≡ 309
+      → number_as true n (first + 16 - zeros)
+        ≡ take (whole + 1) (lead ∷ digits)
+          ++ 46 ∷ cond (leb (16 - zeros) whole) [ 48 ] (take (16 - zeros - whole) (drop whole digits))
+  large whole small sum =
+      let place = first + 16 - zeros in
+      let front_is : of_natural (padded / 10 ^ (16 - whole)) ≡ take (whole + 1) (lead ∷ digits) =
+        front whole (omega only small)
+          ∙ ap (λ k. take k (lead ∷ digits)) {x = suc whole} {y = whole + 1} (omega only) in
+      let cases : (16 - zeros ≤ whole) ⊎ (whole < 16 - zeros) = omega only in
+      elim cases [
+        | inl all_whole ↦
+            let j = 309 - place in
+            let tens : 10 ^ zeros ≡ 10 ^ j * 10 ^ (16 - whole) =
+              ap (λ e. 10 ^ e) {x = zeros} {y = j + (16 - whole)} (omega only (all_whole, sum, small, few))
+              ∙ pow-add 10 j (16 - whole) in
+            let same : n * 10 ^ j ≡ padded / 10 ^ (16 - whole) =
+              sym (div-eq_of_eq-mul_left
+                (one-le-pow (16 - whole) 10 (omega only)) (omega only (value, ap (λ x. n * x) tens))) in
+            let none : place - 309 ≡ 0 = omega only (all_whole, sum, small, few) in
+            let test : leb (16 - zeros) whole ≡ true = grind_qf only all_whole in
+            let test' : leb place 309 ≡ true =
+              let early : place ≤ 309 = omega only (all_whole, sum, small, few) in grind_qf only early in
+            let one : n * 10 ^ j / 10 ^ 0 ≡ n * 10 ^ j = omega only in
+            rw (none, test, test', one, same, front_is)
+              (ap (λ it. it ++ 46 ∷ [ 48 ]) (append-nil (take (whole + 1) (lead ∷ digits))))
+        | inr longer ↦
+            let places = place - 309 in
+            let none : 309 - place ≡ 0 = omega only (longer, sum, small, few) in
+            let same : n * 10 ^ 0 / 10 ^ places ≡ padded / 10 ^ (16 - whole) =
+              ap (λ x. x / 10 ^ places) {x = n * 10 ^ 0} {y = padded / 10 ^ zeros} (omega only n_is)
+              ∙ div-div-eq-div-mul padded (10 ^ zeros) (10 ^ places)
+              ∙ ap (λ x. padded / x)
+                  (sym (pow-add 10 zeros places)
+                    ∙ ap (λ e. 10 ^ e) {x = zeros + places} {y = 16 - whole} (omega only (longer, sum, small, few))) in
+            let rest : last_digits places n ≡ take (16 - zeros - whole) (drop whole digits) =
+              sym (back_is whole places (omega only (longer, sum, small, few)))
+              ∙ ap (λ k. take k (drop whole digits)) {x = places} {y = 16 - zeros - whole}
+                (omega only (longer, sum, small, few)) in
+            let test : leb (16 - zeros) whole ≡ false = grind_qf only longer in
+            let test' : leb place 309 ≡ false =
+              let late : 309 < place = omega only (longer, sum, small, few) in grind_qf only late in
+            let some : eqb places 0 ≡ false =
+              let more : 0 < places = omega only (longer, sum, small, few) in grind_qf only more in
+            rw (some, none, test, test', same, front_is, rest) (append-nil _)
+      ]
+
+  pub small : (place : ℕ)
+      → 1 ≤ place
+      → first ≡ 309 + place
+      → number_as true n (first + 16 - zeros)
+        ≡ 48 ∷ 46 ∷ replicate (place - 1) 48 ++ lead ∷ take (16 - zeros) digits
+  small place some sum =
+      let at = first + 16 - zeros in
+      let places = at - 309 in
+      let count = suc (16 - zeros) in
+      let none : 309 - at ≡ 0 = omega only (some, sum, few) in
+      let fits : n < 10 ^ count =
+        let all : 10 ^ 17 ≡ 10 ^ count * 10 ^ zeros =
+          ap (λ e. 10 ^ e) {x = 17} {y = count + zeros} (omega only few) ∙ pow-add 10 count zeros in
+        lt_of_mul-lt-mul_right (10 ^ zeros) (omega only (all, value, below)) in
+      let least : 10 ^ (16 - zeros) ≤ n =
+        let all : 10 ^ 16 ≡ 10 ^ (16 - zeros) * 10 ^ zeros =
+          ap (λ e. 10 ^ e) {x = 16} {y = 16 - zeros + zeros} (omega only few) ∙ pow-add 10 (16 - zeros) zeros in
+        le_of_mul-le-mul_right (omega only (all, value, from)) (one-le-pow zeros 10 (omega only)) in
+      let digits_of_n : of_natural n ≡ last_digits count n = natural_is n (16 - zeros) n (omega only) least fits in
+      let zero_whole : n * 10 ^ 0 / 10 ^ places ≡ 0 =
+        let more : 10 ^ count ≤ 10 ^ places =
+          pow-le-pow_right {n = 10} (omega only) {i = count} {j = places} (omega only (some, sum, few)) in
+        div-eq_of_lt {n = n * 10 ^ 0} (omega only (fits, more)) in
+      let rest : last_digits places n ≡ replicate (place - 1) 48 ++ lead ∷ take (16 - zeros) digits =
+        ap (λ k. last_digits k n) {x = places} {y = place - 1 + count} (omega only (some, sum, few))
+        ∙ last_digits-split (place - 1) count n
+        ∙ ap₂ ◌++◌ (ap (last_digits (place - 1)) (div-eq_of_lt fits) ∙ no_digits (place - 1)) (sym digits_of_n
+          ∙ natural) in
+      let test : leb at 309 ≡ false =
+        let late : 309 < at = omega only (some, sum, few) in grind_qf only late in
+      let more : eqb places 0 ≡ false =
+        let more : 0 < places = omega only (some, sum, few) in grind_qf only more in
+      rw (more, none, test, zero_whole, rest) (append-nil _)
+
+  -- The digits that are left without the zeros at the end are as many as the code counts.
+  pub count_is : (count : ℕ)
+      → count ≤ 16
+      → ((i : ℕ) → count ≤ i → i < 16 → get_or digits i 48 ≡ 48)
+      → (0 < count → ¬ get_or digits (count - 1) 48 ≡ 48)
+      → count ≡ 16 - zeros
+  count_is count most blank last =
+      let kept = 16 - zeros in
+      let front_digits = last_digits kept n in
+      let parts : digits ≡ front_digits ++ replicate zeros 48 =
+        let none : padded % 10 ^ zeros ≡ 0 = ap (λ x. x % 10 ^ zeros) (sym value) ∙ mul-mod_left n (10 ^ zeros) in
+        digits_are ∙ ap (λ k. last_digits k padded) {x = 16} {y = kept + zeros} (omega only few)
+        ∙ last_digits-split kept zeros padded
+        ∙ ap₂ ◌++◌ (ap (last_digits kept) (sym n_is))
+            (sym (last_digits-low zeros padded) ∙ ap (last_digits zeros) none ∙ no_digits zeros) in
+      let long = length-last_digits kept n in
+      let cases : (count ≡ kept) ⊎ ((count < kept) ⊎ (kept < count)) = omega only in
+      elim cases [
+        | inl fine ↦ fine
+        | inr others ↦ elim others [
+            | inl fewer ↦
+                let i = kept - 1 in
+                let digit_there : get_or digits i 48 ≡ digit (n % 10) =
+                  let cut : front_digits ≡ last_digits i (n / 10) ++ [ digit (n % 10) ] =
+                    ap (λ k. last_digits k n) {x = kept} {y = suc i} (omega only fewer) in
+                  let long' = length-last_digits i (n / 10) in
+                  ap (λ list. get_or list i 48) parts
+                  ∙ get_or-append front_digits (replicate zeros 48) 48 i (omega only (long, fewer))
+                  ∙ ap (λ list. get_or list i 48) cut
+                  ∙ get_or-append_right (last_digits i (n / 10)) [ digit (n % 10) ] 48 i (omega only long')
+                  ∙ ap (λ k. get_or [ digit (n % 10) ] k 48) {x = i - length (last_digits i (n / 10))} {y = 0}
+                    (omega only long') in
+                absurd (omega only (digit_there, blank i (omega only fewer) (omega only (few, fewer)), ends))
+            | inr more ↦
+                let i = count - 1 in
+                let zero_there : get_or digits i 48 ≡ 48 =
+                  ap (λ list. get_or list i 48) parts
+                  ∙ get_or-append_right front_digits (replicate zeros 48) 48 i (omega only (long, more))
+                  ∙ get_or-replicate 48 48 zeros (omega only (long, more, most, few)) in
+                absurd (last (omega only more) zero_there)
+          ]
+      ]
+
+-- What the code has before it writes: the digits, and how many are left without the zeros at the end.
+pub record IsSeventeen (padded lead : ℕ) (digits : List ℕ) (count : ℕ) : Type 0 where
+  pub from : 10 ^ 16 ≤ padded
+  pub below : padded < 10 ^ 17
+  pub lead_is : lead ≡ 48 + padded / 10 ^ 16
+  pub digits_are : digits ≡ last_digits 16 padded
+  pub few_left : count ≤ 16
+  pub blank : (i : ℕ) → count ≤ i → i < 16 → get_or digits i 48 ≡ 48
+  pub last : 0 < count → ¬ get_or digits (count - 1) 48 ≡ 48
+
+pub seventeen : (padded top front lead : ℕ) (digits : List ℕ) (count : ℕ)
+    → (10 ^ 16 ≤ padded) × (padded < 10 ^ 17)
+    → top ≡ padded / 100000000
+    → front ≡ top / 100000000
+    → lead ≡ 48 + front
+    → digits ≡ last_digits 16 ((top - front * 100000000) * 10 ^ 8 + (padded - top * 100000000))
+    → count ≤ 16
+    → ((i : ℕ) → count ≤ i → i < 16 → get_or digits i 48 ≡ 48)
+    → (0 < count → ¬ get_or digits (count - 1) 48 ≡ 48)
+    → IsSeventeen padded lead digits count
+seventeen padded top front lead digits count range top_is front_is lead_is digits_are few_left blank last = record {
+  from = range.0;
+  below = range.1;
+  lead_is = omega only (top_is, front_is, lead_is);
+  digits_are =
+      digits_are
+      ∙ ap (last_digits 16) {x = (top - front * 100000000) * 10 ^ 8 + (padded - top * 100000000)} {y = padded % 10 ^ 16}
+          (omega only (top_is, front_is))
+      ∙ last_digits-low 16 padded;
+  few_left = few_left;
+  blank = blank;
+  last = last;
+}
+
+mod _ {padded lead : ℕ} {digits : List ℕ} {count : ℕ} (it : IsSeventeen padded lead digits count) (first n zeros : ℕ)
+    (value : n * 10 ^ zeros ≡ padded) (ends : 0 < n % 10) where
+  count_same : 16 - zeros ≡ count
+  count_same =
+      sym (count_is padded lead digits first it.from it.below it.lead_is it.digits_are n zeros value ends count
+          it.few_left it.blank it.last)
+
+  pub with_exponent_is : number_as false n (first + 16 - zeros) ≡ with_exponent (lead ∷ take count digits) first
+  with_exponent_is =
+      rw count_same at (exponent padded lead digits first it.from it.below it.lead_is it.digits_are n zeros value ends)
+
+  pub large_is : (whole : ℕ)
+      → whole ≤ 15
+      → first + whole ≡ 309
+      → number_as true n (first + 16 - zeros)
+        ≡ take (whole + 1) (lead ∷ digits) ++ 46 ∷ cond (leb count whole) [ 48 ]
+          (take (count - whole) (drop whole digits))
+  large_is whole small sum =
+      rw count_same at (large padded lead digits first it.from it.below it.lead_is it.digits_are n zeros value ends
+          whole small sum)
+
+  pub small_is : (place : ℕ)
+      → 1 ≤ place
+      → first ≡ 309 + place
+      → number_as true n (first + 16 - zeros) ≡ 48 ∷ 46 ∷ replicate (place - 1) 48 ++ lead ∷ take count digits
+  small_is place some sum =
+      rw count_same at (small padded lead digits first it.from it.below it.lead_is it.digits_are n zeros value ends
+          place some sum)
+
+pub signed : {taken head sign one two whole : List ℕ}
+    → taken ≡ head ++ one ++ two
+    → head ≡ sign
+    → whole ≡ one ++ two
+    → taken ≡ sign ++ whole
+signed {taken} {head} {sign} {one} {two} {whole} is same parts =
+    is ∙ append_assoc head one two ∙ ap₂ ◌++◌ same (sym parts)

@@ -1,0 +1,17 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.F64 use to_bits
+from Rattle.zmij.specs use binary64, text
+from RattleIeee.Float use Float
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- The texts of the floats after the first, with a comma before each.
+abbrev pub rest_of_row : List Float → List ℕ
+rest_of_row [] = []
+rest_of_row (x ∷ rest) = 44 ∷ text binary64 (to_bits x) ++ rest_of_row rest
+
+abbrev pub row : List Float → List ℕ
+row [] = []
+row (x ∷ rest) = text binary64 (to_bits x) ++ rest_of_row rest

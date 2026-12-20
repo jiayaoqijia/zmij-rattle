@@ -1,0 +1,136 @@
+// Copyright 2026 The zmij-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The shortest digits of a float above zero. It is `m * 2^twos / 2^1074`, and it is narrow if the float below is half
+//! as far away as the one above.
+//!
+//! One product with a power of ten, of which 128 bits are kept, is less than 2 of its last bit too low. If the points
+//! halfway to the neighbors are further away than that, then it settles the digits. Otherwise the digits come from
+//! Rattle's own library, which compares large numbers exactly, and a tie is corrected.
+
+use crate::table::{power_of_ten, step_of};
+use core::str::print_float::{f32_digits, f64_digits};
+
+ghost { from Rattle.zmij.specs.Steps use Found, IsFloat, IsLate, IsPadded };
+ghost { from Rattle.core.specs.Numbers.Bits use of_f32 as bits_of_f32 };
+ghost { from Rattle.core.specs.Numbers.F64 use to_bits as bits_of_f64 };
+ghost { from Rattle.core.specs.Numbers.FloatDigits use digits_of as library_digits, shortest as library_shortest };
+
+const LOW_WORD: u128 = 0xffff_ffff_ffff_ffff;
+const SIXTEEN_ZEROS: u64 = 10_000_000_000_000_000;
+
+/// The digits with some zeros after them, and the place of the last one, unless it is too close to tell.
+#[inline(always)]
+pub(crate) fn find(m: u64, is_narrow: bool, twos: u64) -> Option<(u64, u64)>
+    requires { IsFloat m is_narrow twos }
+    ensures {
+        elim result [
+          | Some it ↦
+              Found m is_narrow twos it.0 it.1 × (0 < it.0) × (it.0 ≤ 10 * m) × (it.1 ≤ 633)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (place, gap) = step_of(twos);
+    let row = power_of_ten(place + 32);
+    let (high, low) = ((row >> 64) as u64, (row & LOW_WORD) as u64);
+    let scaled = m << (gap + 8);
+    let product = high as u128 * scaled as u128 + ((low as u128 * scaled as u128) >> 64);
+
+    // The float at the place before, which is at least as coarse as the floats: its whole part, and in steps of 2^-64
+    // the rest of it, the rest to the next whole number, and how far away the two points are.
+    let whole = (product >> 75) as u64;
+    let fraction = ((product >> 11) & LOW_WORD) as u64;
+    let rest = !fraction;
+    let above = high >> (4 - gap);
+    let below = if is_narrow { above >> 1 } else { above };
+
+    // The whole number below the float, or the one above it, lies between the two points. Never both do.
+    let is_next = above - 1 > rest;
+    if is_next | (fraction < below - 1) {
+        return Some(((whole + is_next as u64) * 10, place));
+    }
+    // Neither does, and by more than the error of the product. Then one more digit is enough.
+    if is_narrow || fraction <= below + 1 || above + 3 > rest {
+        return None;
+    }
+    // The closest tenth, unless the float is too close to the middle between two of them.
+    let tenths = fraction as u128 * 10 + 0x8000_0000_0000_0000;
+    let left = (tenths & LOW_WORD) as u64;
+    if left == 0 || left > 0xffff_ffff_ffff_ffec {
+        return None;
+    }
+    Some((whole * 10 + (tenths >> 64) as u64, place))
+}
+
+/// The same with 17 digits.
+#[inline(always)]
+pub(crate) fn pad(digits: u64, place: u64) -> (u64, u64)
+    requires { (0 < digits) × (digits < 10 ^ 17) × (place ≤ 641) }
+    ensures value { IsPadded digits place result.0 result.1 }
+    ensures size { (10 ^ 16 ≤ result.0) × (result.0 < 10 ^ 17) }
+{
+    let is_short = digits < SIXTEEN_ZEROS;
+    let mut padded = if is_short { digits * 10 } else { digits };
+    let mut last = place + is_short as u64;
+    while padded < SIXTEEN_ZEROS {
+        padded *= 10;
+        last += 1;
+    }
+    (padded, last)
+}
+
+/// For the few floats that `find` leaves. A NaN or an infinity has no digits, and gets a 1.
+#[cold]
+#[inline(never)]
+pub(crate) fn exact64(value: f64, m: u64, is_narrow: bool, twos: u64) -> (u64, u64)
+    requires { IsFloat m is_narrow twos }
+    requires same {
+        elim (library_digits specs.binary64 (bits_of_f64 value)) [
+          | Some it ↦ it ≡ library_shortest m is_narrow twos
+          | None ↦ ⊤
+        ]
+    }
+    ensures found {
+        library_digits specs.binary64 (bits_of_f64 value) ≡ None ⊎ Found m is_narrow twos result.0 result.1
+    }
+    ensures size { (0 < result.0) × (result.0 < 10 ^ 17) × (result.1 ≤ 634) × IsLate result.0 result.1 }
+{
+    corrected(f64_digits(value), m, is_narrow, twos)
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn exact32(value: f32, m: u64, is_narrow: bool, twos: u64) -> (u64, u64)
+    requires { IsFloat m is_narrow twos }
+    requires same {
+        elim (library_digits specs.binary32 (bits_of_f32 value)) [
+          | Some it ↦ it ≡ library_shortest m is_narrow twos
+          | None ↦ ⊤
+        ]
+    }
+    ensures found {
+        library_digits specs.binary32 (bits_of_f32 value) ≡ None ⊎ Found m is_narrow twos result.0 result.1
+    }
+    ensures size { (0 < result.0) × (result.0 < 10 ^ 17) × (result.1 ≤ 634) × IsLate result.0 result.1 }
+{
+    corrected(f32_digits(value), m, is_narrow, twos)
+}
+
+/// The library's digits, but the even ones at a tie. Then twice the float is an odd number of digits, which shows in
+/// the zero bits at the end of `m`.
+fn corrected(digits: Option<(u64, usize)>, m: u64, is_narrow: bool, twos: u64) -> (u64, u64)
+    requires { IsFloat m is_narrow twos }
+    requires same { elim digits [ Some it ↦ it ≡ library_shortest m is_narrow twos | None ↦ ⊤ ] }
+    requires bounds { elim digits [ Some it ↦ it.1 ≤ 634 | None ↦ ⊤ ] }
+    ensures {
+        (digits ≡ None ⊎ Found m is_narrow twos result.0 result.1)
+        × (0 < result.0) × (result.0 < 10 ^ 17) × (result.1 ≤ 634) × IsLate result.0 result.1
+    }
+{
+    let Some((digits, place)) = digits else { return (1, 309) };
+    let place = place as u64;
+    let is_tie = place >= 309 && twos + place + m.trailing_zeros() as u64 == 1382;
+    let is_lowered = is_tie && digits % 2 == 1 && (!is_narrow || place >= step_of(twos - 1).0);
+    (digits - is_lowered as u64, place)
+}

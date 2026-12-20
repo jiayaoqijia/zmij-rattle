@@ -1,0 +1,9 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Laws of the definitions, for the proofs of this crate and of the crates that use it.
+
+pub mod Library
+pub mod Near
+pub mod ReadsBack
+pub mod Shortest

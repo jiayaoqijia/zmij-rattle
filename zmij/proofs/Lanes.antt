@@ -1,0 +1,257 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Sixteen digits at once: what each lane of the vectors holds.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.Simd use bitmask
+from Rattle.core.specs.Numbers.Decimal use digit
+from Rattle.core.specs.Numbers.FloatDigits use last_digits
+from Rattle.zmij.crate.proofs.Text use last_digits-low, last_digits-split
+from Rattle.zmij.crate.proofs.Writing use nonzero
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb
+from native.List use drop, drop-drop, get_or, length, length-drop, replicate, take, take-append-drop, take_of_length-le
+from std.Bool use Bool, not
+from std.List use List, map, zip_with, [], ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Every operation is a function of one lane
+
+pub constant : (group other : List ℕ) (n b : ℕ) → length group ≡ n → other ≡ replicate n b → other ≡ map (λ _. b) group
+unfolding replicate
+constant group other n b size is = is ∙ go group n size
+  where
+    go : (group : List ℕ) (n : ℕ) → length group ≡ n → replicate n b ≡ map (λ _. b) group
+    go [] zero _ = refl
+    go [] (suc n) size = absurd (omega only size)
+    go (_ ∷ group) zero size = absurd (omega only size)
+    go (_ ∷ group) (suc n) size = ap (λ it. b ∷ it) (go group n (omega only size))
+
+pub both : (op : ℕ → ℕ → ℕ) {f g : ℕ → ℕ} {group one other after : List ℕ}
+    → one ≡ map f group
+    → other ≡ map g group
+    → after ≡ zip_with op one other
+    → after ≡ map (λ x. op (f x) (g x)) group
+unfolding zip_with
+both op {f} {g} {group} one_is other_is is = is ∙ ap₂ (zip_with op) one_is other_is ∙ go group
+  where
+    go : (group : List ℕ) → zip_with op (map f group) (map g group) ≡ map (λ x. op (f x) (g x)) group
+    go [] = refl
+    go (x ∷ group) = ap (λ it. op (f x) (g x) ∷ it) (go group)
+
+pub itself : (group : List ℕ) → group ≡ map (λ x. x) group
+itself [] = refl
+itself (x ∷ group) = ap (λ it. x ∷ it) (itself group)
+
+-- Which digits are no zeros.
+pub compared : (digits : List ℕ) (n : ℕ)
+    → length digits ≡ n
+    → map not (zip_with eqb digits (replicate n 48)) ≡ map nonzero digits
+unfolding replicate zip_with
+compared [] zero _ = refl
+compared [] (suc n) wide = absurd (omega only wide)
+compared (_ ∷ _) zero wide = absurd (omega only wide)
+compared (x ∷ digits) (suc n) wide = ap (λ it. nonzero x ∷ it) (compared digits n (omega only wide))
+
+pub mask_is : (digits zeros : List ℕ) (others : List Bool) (mask : ℕ)
+    → length digits ≡ 16
+    → zeros ≡ replicate 16 48
+    → others ≡ map not (zip_with eqb digits zeros)
+    → mask ≡ bitmask others
+    → mask ≡ bitmask (map nonzero digits)
+mask_is digits zeros others mask wide zeros_are others_are is =
+    is ∙ ap bitmask (others_are ∙ ap (λ it. map not (zip_with eqb digits it)) zeros_are ∙ compared digits 16 wide)
+
+-- ---- Bytes
+
+abbrev pub all_bytes : (size : ℕ) → List ℕ → List ℕ
+all_bytes _ [] = []
+all_bytes size (lane ∷ rest) = little_endian size lane ++ all_bytes size rest
+
+-- A vector's bytes, from what the library says of each lane.
+pub joined : (size : ℕ) (lanes bytes : List ℕ)
+    → length bytes ≡ size * length lanes
+    → ((i : ℕ) → i < length lanes → take size (drop (size * i) bytes) ≡ little_endian size (get_or lanes i 0))
+    → bytes ≡ all_bytes size lanes
+joined size [] bytes count _ =
+    let none : length bytes ≤ 0 = omega only count in sym (take_of_length-le bytes none)
+joined size (lane ∷ rest) bytes count each =
+    let long : length bytes ≡ size + size * length rest = omega only count in
+    let front : take size bytes ≡ little_endian size lane =
+      ap (λ k. take size (drop k bytes)) {x = 0} {y = size * 0} (omega only) ∙ each 0 (omega only) in
+    let later =
+      joined size rest (drop size bytes) (length-drop size bytes ∙ omega only long) λ i less.
+        ap (take size)
+          (drop-drop (size * i) size bytes
+            ∙ ap (λ k. drop k bytes) {x = size + size * i} {y = size * suc i} (omega only))
+        ∙ each (suc i) (omega only less) in
+    sym (take-append-drop size bytes) ∙ ap₂ ◌++◌ front later
+
+abbrev pub AllBelow : (limit : ℕ) → List ℕ → Type 0
+AllBelow _ [] = Unit {0}
+AllBelow limit (x ∷ rest) = (x < limit) × AllBelow limit rest
+
+pub each_below : (limit : ℕ) (lanes : List ℕ)
+    → ((i : ℕ) → i < length lanes → get_or lanes i 0 < limit)
+    → AllBelow limit lanes
+each_below _ [] _ = tt
+each_below limit (x ∷ rest) each =
+    (each 0 (omega only), each_below limit rest (λ i less. each (suc i) (omega only less)))
+
+-- The bytes tell the lanes.
+same_pairs : (one other : List ℕ)
+    → length one ≡ length other
+    → AllBelow (2 ^ 16) one
+    → AllBelow (2 ^ 16) other
+    → all_bytes 2 one ≡ all_bytes 2 other
+    → one ≡ other
+same_pairs [] [] _ _ _ _ = refl
+same_pairs [] (_ ∷ _) size _ _ _ = absurd (omega only size)
+same_pairs (_ ∷ _) [] size _ _ _ = absurd (omega only size)
+same_pairs (x ∷ one) (y ∷ other) size small small' same =
+    let low : x % 256 ≡ y % 256 = cc only same in
+    let high : x / 256 % 256 ≡ y / 256 % 256 = cc only same in
+    let rest : all_bytes 2 one ≡ all_bytes 2 other = cc only same in
+    let first : x ≡ y = omega only (low, high, small.0, small'.0) in
+    ap₂ ◌∷◌ first (same_pairs one other (omega only size) small.1 small'.1 rest)
+
+same_fours : (one other : List ℕ)
+    → length one ≡ length other
+    → AllBelow (2 ^ 32) one
+    → AllBelow (2 ^ 32) other
+    → all_bytes 4 one ≡ all_bytes 4 other
+    → one ≡ other
+same_fours [] [] _ _ _ _ = refl
+same_fours [] (_ ∷ _) size _ _ _ = absurd (omega only size)
+same_fours (_ ∷ _) [] size _ _ _ = absurd (omega only size)
+same_fours (x ∷ one) (y ∷ other) size small small' same =
+    let one_is : x % 256 ≡ y % 256 = cc only same in
+    let two_is : x / 256 % 256 ≡ y / 256 % 256 = cc only same in
+    let three_is : x / 256 / 256 % 256 ≡ y / 256 / 256 % 256 = cc only same in
+    let four_is : x / 256 / 256 / 256 % 256 ≡ y / 256 / 256 / 256 % 256 = cc only same in
+    let rest : all_bytes 4 one ≡ all_bytes 4 other = cc only same in
+    let first : x ≡ y = omega only (one_is, two_is, three_is, four_is, small.0, small'.0) in
+    ap₂ ◌∷◌ first (same_fours one other (omega only size) small.1 small'.1 rest)
+
+-- ---- Four digits, then two, then one, each time with the last ones first
+
+abbrev pub in_fours : ℕ → ℕ
+in_fours x = (x + x * 3518437209 % 2 ^ 64 / 2 ^ (45 % 64) * (2 ^ 32 - 10000) % 2 ^ 64) % 2 ^ 64
+
+abbrev pub in_twos : ℕ → ℕ
+in_twos x = (x + bit_and x 0x3fff * 5243 % 2 ^ 32 / 2 ^ (19 % 32) * (2 ^ 16 - 100) % 2 ^ 32) % 2 ^ 32
+
+abbrev pub in_ones : ℕ → ℕ
+in_ones x = ((x + x * 103 % 2 ^ 16 / 2 ^ (10 % 16) * (2 ^ 8 - 10) % 2 ^ 16) % 2 ^ 16 + 0x3030) % 2 ^ 16
+
+abbrev split_at : (unit : ℕ) → List ℕ → List ℕ
+split_at _ [] = []
+split_at unit (x ∷ rest) = x % unit ∷ x / unit ∷ split_at unit rest
+
+fours_are : (x : ℕ) → x < 10 ^ 8 → in_fours x ≡ x % 10000 + x / 10000 * 2 ^ 32
+fours_are x small =
+    let high : x * 3518437209 % 2 ^ 64 / 2 ^ (45 % 64) ≡ x / 10000 = omega only small in
+    rw high (omega only small)
+
+twos_are : (x : ℕ) → x < 10000 → in_twos x ≡ x % 100 + x / 100 * 2 ^ 16
+twos_are x small =
+    let low : bit_and x 0x3fff ≡ x = bit_and-two-pow-sub-one 14 x ∙ omega only small in
+    let high : bit_and x 0x3fff * 5243 % 2 ^ 32 / 2 ^ (19 % 32) ≡ x / 100 = omega only (low, small) in
+    rw high (omega only small)
+
+ones_are : (x : ℕ) → x < 100 → in_ones x ≡ 48 + x % 10 + (48 + x / 10) * 2 ^ 8
+ones_are x small =
+    let high : x * 103 % 2 ^ 16 / 2 ^ (10 % 16) ≡ x / 10 = omega only small in
+    rw high (omega only small)
+
+regrouped_fours : (xs : List ℕ) → AllBelow (10 ^ 8) xs → all_bytes 8 (map in_fours xs) ≡ all_bytes 4 (split_at 10000 xs)
+regrouped_fours [] _ = refl
+regrouped_fours (x ∷ rest) small =
+    let below = small.0 in
+    rw (fours_are x below)
+      (ap₂ ◌∷◌ (omega only below) (ap₂ ◌∷◌
+          (omega only below) (ap₂ ◌∷◌
+            (omega only below) (ap₂ ◌∷◌
+              (omega only below) (ap₂ ◌∷◌
+                (omega only below) (ap₂ ◌∷◌
+                  (omega only below) (ap₂ ◌∷◌
+                    (omega only below) (ap₂ ◌∷◌ (omega only below) (regrouped_fours rest small.1)))))))))
+
+regrouped_twos : (xs : List ℕ) → AllBelow 10000 xs → all_bytes 4 (map in_twos xs) ≡ all_bytes 2 (split_at 100 xs)
+regrouped_twos [] _ = refl
+regrouped_twos (x ∷ rest) small =
+    let below = small.0 in
+    rw (twos_are x below)
+      (ap₂ ◌∷◌ (omega only below)
+        (ap₂ ◌∷◌ (omega only below) (ap₂ ◌∷◌
+          (omega only below) (ap₂ ◌∷◌ (omega only below) (regrouped_twos rest small.1)))))
+
+halves_below : (xs : List ℕ) → AllBelow 10000 xs → AllBelow (2 ^ 16) (split_at 100 xs)
+halves_below [] _ = tt
+halves_below (x ∷ rest) small = (omega only, (omega only small.0, halves_below rest small.1))
+
+-- The last digit of x, then the one before it, and so on.
+abbrev last_first : List ℕ → List ℕ
+last_first [] = []
+last_first (x ∷ rest) =
+    digit (x % 10) ∷ digit (x / 10 % 10) ∷ digit (x / 10 / 10 % 10) ∷ digit (x / 10 / 10 / 10 % 10) ∷ last_first rest
+
+regrouped_ones : (xs : List ℕ) → AllBelow 10000 xs → all_bytes 2 (map in_ones (split_at 100 xs)) ≡ last_first xs
+regrouped_ones [] _ = refl
+regrouped_ones (x ∷ rest) small =
+    let below = small.0 in
+    rw (ones_are (x % 100) (omega only), ones_are (x / 100) (omega only below))
+      (ap₂ ◌∷◌ (omega only below)
+        (ap₂ ◌∷◌ (omega only below) (ap₂ ◌∷◌
+          (omega only below) (ap₂ ◌∷◌ (omega only below) (regrouped_ones rest small.1)))))
+
+part : (n k x : ℕ) → n / 10 ^ k % 10 ^ 4 ≡ x → last_digits 4 (n / 10 ^ k) ≡ last_digits 4 x
+part n k x is = sym (last_digits-low 4 (n / 10 ^ k)) ∙ ap (last_digits 4) is
+
+abbrev pub backward : List ℕ
+backward = [ 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 ]
+
+pub sixteen : (front back : ℕ) (bytes fours bytes' twos ones digits : List ℕ)
+    → front < 10 ^ 8
+    → back < 10 ^ 8
+    → bytes ≡ all_bytes 8 (map in_fours (back ∷ front ∷ []))
+    → length fours ≡ 4
+    → AllBelow (2 ^ 32) fours
+    → bytes ≡ all_bytes 4 fours
+    → bytes' ≡ all_bytes 4 (map in_twos fours)
+    → length twos ≡ 8
+    → AllBelow (2 ^ 16) twos
+    → bytes' ≡ all_bytes 2 twos
+    → ones ≡ all_bytes 2 (map in_ones twos)
+    → digits ≡ map (λ i. get_or ones i 0) backward
+    → digits ≡ last_digits 16 (front * 10 ^ 8 + back)
+sixteen front back bytes fours bytes' twos ones digits front_small back_small of_eights count small is_fours of_fours
+    count' small' is_twos of_twos is =
+    let n = front * 10 ^ 8 + back in
+    let a = front / 10000 in
+    let b = front % 10000 in
+    let c = back / 10000 in
+    let d = back % 10000 in
+    let parts : List ℕ = d ∷ c ∷ b ∷ a ∷ [] in
+    let fit : AllBelow 10000 parts =
+      (omega only, (omega only back_small, (omega only, (omega only front_small, tt)))) in
+    let fours_is : fours ≡ parts =
+      same_fours fours parts count small
+          (omega only, (omega only back_small, (omega only, (omega only front_small, tt))))
+        (sym is_fours ∙ of_eights ∙ regrouped_fours (back ∷ front ∷ []) (back_small, (front_small, tt))) in
+    let twos_is : twos ≡ split_at 100 parts =
+      same_pairs twos (split_at 100 parts) count' small' (halves_below parts fit)
+        (sym is_twos ∙ of_fours ∙ ap (λ it. all_bytes 4 (map in_twos it)) fours_is ∙ regrouped_twos parts fit) in
+    let ones_is : ones ≡ last_first parts =
+      of_twos ∙ ap (λ it. all_bytes 2 (map in_ones it)) twos_is ∙ regrouped_ones parts fit in
+    is ∙ ap (λ it. map (λ i. get_or it i 0) backward) ones_is
+    ∙ sym (last_digits-split 4 12 n
+        ∙ ap₂ ◌++◌ (part n 12 a (omega only (front_small, back_small)))
+            (last_digits-split 4 8 n
+              ∙ ap₂ ◌++◌ (part n 8 b (omega only (front_small, back_small)))
+                  (last_digits-split 4 4 n
+                    ∙ ap₂ ◌++◌ (part n 4 c (omega only (front_small, back_small)))
+                        (ap (last_digits 4) {x = n} {y = n / 10 ^ 0} (omega only)
+                          ∙ part n 0 d (omega only (front_small, back_small))))))

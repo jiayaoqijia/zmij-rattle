@@ -1,0 +1,421 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A buffer that is written from left to right. Bytes past the end of the text don't matter.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use log2
+from Rattle.core.specs.Lemmas.Numbers.Simd use test_bit-bitmask
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.core.specs.Numbers.Simd use bitmask
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.zmij.specs use with_exponent
+from Rattle.zmij.specs.Steps use IsSize
+from native.Bits use log2_self-le, lt-log2_self, test_bit, test_bit_def
+from native.Bool use eqb, leb
+from native.Nat use div-eq_of_lt, div-eq_of_lt-le, pow-le-pow_right, pow-suc, zero-div
+from native.List use
+    drop, drop-drop, ext_get_or, get_elem?, get_or, get_or-append, get_or-drop, get_or-map, get_or-map_of_lt,
+    get_or-take, length, length-append, length-drop, length-map, length-replicate, length-set, length-take_of_le,
+    replicate, set, set-eq-take-append-cons-drop, take, take-append-drop, take-append_of_le, take-length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, append_assoc, map, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some as present
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Starts : (out text : List ℕ) → Type 0
+Starts out text = (rest : List ℕ) × (out ≡ text ++ rest)
+
+pub start : (out : List ℕ) (n : ℕ) → Starts out (take n out)
+start out n = (drop n out, sym (take-append-drop n out))
+
+-- Only the first bytes of the last piece count.
+pub cut : {out text piece : List ℕ} (n : ℕ) → Starts out (text ++ piece) → Starts out (text ++ take n piece)
+cut {out} {text} {piece} n it =
+    (drop n piece ++ it.0,
+      it.1 ∙ ap (λ p. (text ++ p) ++ it.0) (sym (take-append-drop n piece))
+      ∙ append_assoc text (take n piece ++ drop n piece) it.0
+      ∙ ap (λ t. text ++ t) (append_assoc (take n piece) (drop n piece) it.0)
+      ∙ sym (append_assoc text (take n piece) (drop n piece ++ it.0)))
+
+front_of : {out text : List ℕ} (at : ℕ) → Starts out text → at ≡ length text → take at out ≡ text
+front_of {out} {text} at it here =
+    ap₂ take here it.1 ∙ take-append_of_le (length text) text it.0 (omega only) ∙ take-length text
+
+pub then_put : {out text bytes after rest : List ℕ} (at : ℕ)
+    → Starts out text
+    → at ≡ length text
+    → after ≡ take at out ++ bytes ++ rest
+    → Starts after (text ++ bytes)
+then_put {out} {text} {bytes} {after} {rest} at it here is =
+    (rest, is ∙ ap (λ front. front ++ bytes ++ rest) (front_of at it here))
+
+pub then_set : {out text : List ℕ} (at byte : ℕ)
+    → Starts out text
+    → at ≡ length text
+    → at < length out
+    → Starts (set out at byte) (text ++ [ byte ])
+then_set {out} {text} at byte it here inside =
+    then_put {bytes = [ byte ]} {rest = drop (suc at) out} at it here
+      (set-eq-take-append-cons-drop out at byte inside ∙ sym (append_assoc (take at out) [ byte ] (drop (suc at) out)))
+
+pub ends : {out text : List ℕ} (end : ℕ) → Starts out text → end ≡ length text → take end out ≡ text
+ends = front_of
+
+-- ---- Counting the digits that aren't zeros at the end
+
+abbrev pub nonzero : ℕ → Bool
+nonzero digit = not (eqb digit 48)
+
+mod _ (digits : List ℕ) (mask leading : ℕ) (mask_is : mask ≡ bitmask (map nonzero digits)) (small : mask < 2 ^ 16)
+    (counted : LeadingZeros 64 mask leading) where
+  bit_is : (i : ℕ) → test_bit mask i ≡ nonzero (get_or digits i 48)
+  bit_is i =
+      ap (λ n. test_bit n i) mask_is ∙ test_bit-bitmask (map nonzero digits) i ∙ get_or-map digits 48 i nonzero
+
+  top : 0 < mask → 64 - leading ≡ suc (log2 mask)
+  top some = omega only (counted.above_one some)
+
+  pub count_few : 64 - leading ≤ 16
+  count_few =
+      let cases : (mask ≡ 0) ⊎ (0 < mask) = omega only in
+      elim cases [
+        | inl none ↦ omega only (counted.of_zero none)
+        | inr some ↦
+            let least = log2_self-le mask some in
+            let fits : log2 mask < 16 =
+              let cases : (log2 mask < 16) ⊎ (16 ≤ log2 mask) = omega only in
+              elim cases [
+                | inl fine ↦ fine
+                | inr more ↦
+                    absurd (omega only (small, least,
+                      pow-le-pow_right {n = 2} (omega only) {i = 16} {j = log2 mask} more))
+              ] in
+            omega only (top some, fits)
+      ]
+
+  pub count_zeros : (i : ℕ) → 64 - leading ≤ i → get_or digits i 48 ≡ 48
+  count_zeros i past =
+      let none : mask / 2 ^ i ≡ 0 =
+        let cases : (mask ≡ 0) ⊎ (0 < mask) = omega only in
+        elim cases [
+          | inl none ↦ ap (λ n. n / 2 ^ i) none ∙ zero-div (2 ^ i)
+          | inr some ↦
+              let later : suc (log2 mask) ≤ i = omega only (top some, past) in
+              div-eq_of_lt (omega only (lt-log2_self mask, pow-le-pow_right {n = 2} (omega only) later))
+        ] in
+      let off : test_bit mask i ≡ false = test_bit_def mask i ∙ ap (λ n. eqb (n % 2) 1) none in
+      let same : nonzero (get_or digits i 48) ≡ false = sym (bit_is i) ∙ off in
+      grind_qf only same
+
+  pub count_last : 0 < 64 - leading → ¬ get_or digits (64 - leading - 1) 48 ≡ 48
+  count_last some same =
+      let positive : 0 < mask =
+        let cases : (mask ≡ 0) ⊎ (0 < mask) = omega only in
+        elim cases [ inl none ↦ absurd (omega only (counted.of_zero none, some)) | inr fine ↦ fine ] in
+      let i = log2 mask in
+      let one : mask / 2 ^ i ≡ 1 =
+        div-eq_of_lt-le (2 ^ i) (omega only (log2_self-le mask positive)) (omega only
+          (lt-log2_self mask, pow-suc 2 i)) in
+      let on : test_bit mask i ≡ true = test_bit_def mask i ∙ ap (λ n. eqb (n % 2) 1) one in
+      let here : get_or digits i 48 ≡ 48 =
+        ap (λ k. get_or digits k 48) {x = i} {y = 64 - leading - 1} (omega only (top positive)) ∙ same in
+      let set_there : nonzero (get_or digits i 48) ≡ true = sym (bit_is i) ∙ on in
+      let clash : nonzero 48 ≡ true = ap nonzero (sym here) ∙ set_there in
+      absurd (cc only clash)
+
+-- ---- The bytes that slide down
+
+abbrev places : List ℕ
+places = [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 ]
+
+abbrev past : List ℕ
+past = [ 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16 ]
+
+abbrev pub slide : List ℕ
+slide = places ++ past
+
+at_place : (i : ℕ) → i < 16 → get_or places i 0 ≡ i
+at_place i small = go i 16 refl small
+  where
+    right : ℕ → Bool
+    right zero = true
+    right (suc n) = eqb (get_or places n 0) n && right n
+
+    go : (i n : ℕ) → right n ≡ true → i < n → get_or places i 0 ≡ i
+    go _ zero _ less = absurd (omega only less)
+    go i (suc n) fine less =
+        let parts : (get_or places n 0 ≡ n) × (right n ≡ true) = grind_qf only fine in
+        let cases : (i < n) ⊎ (n ≡ i) = omega only less in
+        elim cases [
+          | inl before ↦ go i n parts.1 before
+          | inr here ↦ subst (λ k. get_or places k 0 ≡ k) here parts.0
+        ]
+
+pub slid_is : (digits slid : List ℕ) (whole count : ℕ)
+    → length digits ≡ 16
+    → count + whole ≤ 16
+    → slid ≡ map (λ index. get_or digits index 0) (take 16 (drop whole slide))
+    → take count slid ≡ take count (drop whole digits)
+slid_is digits slid whole count wide small is =
+    let chosen = take 16 (drop whole slide) in
+    let long : length chosen ≡ 16 =
+      length-take_of_le 16 (drop whole slide) (omega only (length-drop whole slide, small)) in
+    let long' : length slid ≡ 16 = ap length is ∙ length-map chosen _ ∙ long in
+    let one : length (take count slid) ≡ count = length-take_of_le count slid (omega only (long', small)) in
+    let other : length (take count (drop whole digits)) ≡ count =
+      length-take_of_le count (drop whole digits) (omega only (length-drop whole digits, wide, small)) in
+    ext_get_or 0 (take count slid) (take count (drop whole digits)) (one ∙ sym other) λ i less.
+      let early : i < count = omega only (less, one) in
+      let there : get_or chosen i 0 ≡ whole + i =
+        get_or-take 16 (drop whole slide) i 0 (omega only (early, small))
+        ∙ get_or-drop whole slide i 0
+        ∙ get_or-append places past 0 (whole + i) (omega only (early, small))
+        ∙ at_place (whole + i) (omega only (early, small)) in
+      get_or-take count slid i 0 early
+      ∙ ap (λ list. get_or list i 0) is
+      ∙ get_or-map_of_lt chosen 0 0 i (λ index. get_or digits index 0) (omega only (long, early, small))
+      ∙ ap (λ index. get_or digits index 0) there
+      ∙ sym (get_or-take count (drop whole digits) i 0 early ∙ get_or-drop whole digits i 0)
+
+zeros_front : (p n : ℕ) → p ≤ n → take {A = ℕ} p (replicate n 48) ≡ replicate p 48
+unfolding replicate
+zeros_front zero _ _ = refl
+zeros_front (suc p) zero less = absurd (omega only less)
+zeros_front (suc p) (suc n) less = ap (λ it. 48 ∷ it) (zeros_front p n (omega only less))
+
+abbrev pub zero_text : List ℕ
+zero_text = [ 48, 46, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48 ]
+
+zero_text_is : zero_text ≡ 48 ∷ 46 ∷ replicate 14 48
+unfolding replicate
+zero_text_is = refl
+
+-- An entry of the table of sizes, taken apart.
+pub entry_is : (entry : List ℕ) (x y z size : ℕ)
+    → length entry ≡ 4
+    → get_elem? entry 0 ≡ present x
+    → get_elem? entry 1 ≡ present y
+    → get_elem? entry 2 ≡ present z
+    → get_elem? entry 3 ≡ present size
+    → entry ≡ [ x, y, z, size ]
+entry_is [] _ _ _ _ long _ _ _ _ = absurd (omega only long)
+entry_is (_ ∷ []) _ _ _ _ long _ _ _ _ = absurd (omega only long)
+entry_is (_ ∷ _ ∷ []) _ _ _ _ long _ _ _ _ = absurd (omega only long)
+entry_is (_ ∷ _ ∷ _ ∷ []) _ _ _ _ long _ _ _ _ = absurd (omega only long)
+entry_is (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) _ _ _ _ long _ _ _ _ = absurd (omega only long)
+entry_is (a ∷ b ∷ c ∷ d ∷ []) _ _ _ _ _ one two three four = cc only (one, two, three, four)
+
+pub sign_is : (out : List ℕ) (is_negative : Bool)
+    → 0 < length out
+    → take (cond is_negative 1 0) (set out 0 45) ≡ cond is_negative [ 45 ] []
+sign_is [] _ none = absurd (omega only none)
+sign_is (_ ∷ _) true _ = refl
+sign_is (_ ∷ _) false _ = refl
+
+pub put_is : (old front rest now after bytes : List ℕ) (at : ℕ)
+    → front ≡ take at old
+    → rest ≡ drop at old
+    → after ≡ bytes ++ drop 16 rest
+    → now ≡ front ++ after
+    → now ≡ take at old ++ bytes ++ drop (at + 16) old
+put_is old front rest now after bytes at front_is rest_is after_is now_is =
+    now_is
+    ∙ ap₂ ◌++◌ front_is (after_is ∙ ap (λ it. bytes ++ it) (ap (drop 16) rest_is ∙ drop-drop 16 at old))
+    ∙ sym (append_assoc (take at old) bytes (drop (at + 16) old))
+
+-- ---- The three forms
+
+mod _ (old digits : List ℕ) (at lead : ℕ) (room : length old ≡ 48) (at_small : at ≤ 1) (wide : length digits ≡ 16) where
+  abbrev head : List ℕ
+  head = take at old
+
+  length-head : length head ≡ at
+  length-head = length-take_of_le at old (omega only (room, at_small))
+
+  lead_in : Starts (set old at lead) (head ++ [ lead ])
+  lead_in = then_set at lead (start old at) (sym length-head) (omega only (room, at_small))
+
+  mod _ (new : List ℕ) (wide_new : length new ≡ 48) (count : ℕ) (few : count ≤ 16) where
+    -- Digits, a point, and digits or a zero.
+    mod _ (whole : ℕ) (small : whole ≤ 15)
+        (new_is : new ≡ take (at + 1) (set old at lead) ++ digits ++ drop (at + 1 + 16) (set old at lead)) where
+      abbrev all : List ℕ
+      all = lead ∷ digits
+
+      whole_in : Starts new (head ++ take (whole + 1) all)
+      whole_in =
+          let it = then_put (at + 1) lead_in (omega only (length-append head [ lead ], length-head)) new_is in
+          cut (whole + 1) (subst (Starts new) (append_assoc head [ lead ] digits) it)
+
+      length-whole : length (head ++ take (whole + 1) all) ≡ at + 1 + whole
+      length-whole =
+          omega only (length-append head (take (whole + 1) all), length-head,
+            length-take_of_le (whole + 1) all (omega only (small, wide)))
+
+      point_in : Starts (set new (at + 1 + whole) 46) (head ++ take (whole + 1) all ++ [ 46 ])
+      point_in = then_set (at + 1 + whole) 46 whole_in (sym length-whole) (omega only (wide_new, at_small, small))
+
+      length-point : length (head ++ take (whole + 1) all ++ [ 46 ]) ≡ at + 2 + whole
+      length-point = omega only (length-append (head ++ take (whole + 1) all) [ 46 ], length-whole)
+
+      pub large_whole : count ≤ whole
+          → take (at + 3 + whole) (set (set new (at + 1 + whole) 46) (at + 2 + whole) 48)
+            ≡ head ++ take (whole + 1) all
+              ++ 46 ∷ cond (leb count whole) [ 48 ] (take (count - whole) (drop whole digits))
+      large_whole fits =
+          let test : leb count whole ≡ true = grind_qf only fits in
+          let it =
+            then_set (at + 2 + whole) 48 point_in (sym length-point)
+              (omega only (length-set new (at + 1 + whole) 46, wide_new, at_small, small)) in
+          rw test
+            (ends (at + 3 + whole) it
+                (omega only (length-append (head ++ take (whole + 1) all ++ [ 46 ]) [ 48 ], length-point))
+              ∙ append_assoc (head ++ take (whole + 1) all) [ 46 ] [ 48 ])
+
+      pub large_part : (out slid rest : List ℕ)
+          → whole < count
+          → slid ≡ map (λ index. get_or digits index 0) (take 16 (drop whole slide))
+          → out ≡ take (at + 2 + whole) (set new (at + 1 + whole) 46) ++ slid ++ rest
+          → take (at + 2 + count) out
+            ≡ head ++ take (whole + 1) all
+              ++ 46 ∷ cond (leb count whole) [ 48 ] (take (count - whole) (drop whole digits))
+      large_part out slid rest longer slid_from out_is =
+          let test : leb count whole ≡ false = grind_qf only longer in
+          let part = take (count - whole) (drop whole digits) in
+          let it = cut (count - whole) (then_put (at + 2 + whole) point_in (sym length-point) out_is) in
+          let it' = subst (λ piece. Starts out (head ++ take (whole + 1) all ++ [ 46 ] ++ piece))
+            (slid_is digits slid whole (count - whole) wide (omega only (few, longer)) slid_from) it in
+          let long : length part ≡ count - whole =
+            length-take_of_le (count - whole) (drop whole digits) (omega only (length-drop whole digits, wide, few)) in
+          rw test
+            (ends (at + 2 + count) it'
+                (omega only (length-append (head ++ take (whole + 1) all ++ [ 46 ]) part, length-point, long, longer))
+              ∙ append_assoc (head ++ take (whole + 1) all) [ 46 ] part)
+
+    -- `0.`, zeros and digits.
+    pub small_put : (place : ℕ) (first after : List ℕ) (out : List ℕ)
+        → 1 ≤ place
+        → place ≤ 6
+        → first ≡ zero_text
+        → new ≡ take at old ++ first ++ drop (at + 16) old
+        → out ≡ take (at + 2 + place) (set new (at + 1 + place) lead) ++ digits ++ after
+        → take (at + 2 + place + count) out
+          ≡ head ++ 48 ∷ 46 ∷ replicate (place - 1) 48 ++ lead ∷ take count digits
+    small_put place first after out some most first_is new_is out_is =
+        let zeros : List ℕ = 48 ∷ 46 ∷ replicate (place - 1) 48 in
+        let zeros_are : take (place + 1) first ≡ zeros =
+          ap₂ take {x = place + 1} {y = suc (suc (place - 1))} (omega only some) (first_is ∙ zero_text_is)
+          ∙ ap (λ (it : List ℕ). 48 ∷ 46 ∷ it) (zeros_front (place - 1) 14 (omega only most)) in
+        let long_zeros : length zeros ≡ place + 1 = omega only (length-replicate {A = ℕ} (place - 1) 48, some) in
+        let begun = subst (λ piece. Starts new (head ++ piece)) zeros_are
+          (cut (place + 1) (then_put at (start old at) (sym length-head) new_is)) in
+        let long_begun : length (head ++ zeros) ≡ at + 1 + place =
+          omega only (length-append head zeros, length-head, long_zeros) in
+        let lead_there =
+          then_set (at + 1 + place) lead begun (sym long_begun) (omega only (wide_new, at_small, most)) in
+        let long_lead : length (head ++ zeros ++ [ lead ]) ≡ at + 2 + place =
+          omega only (length-append (head ++ zeros) [ lead ], long_begun) in
+        let it = cut count (then_put (at + 2 + place) lead_there (sym long_lead) out_is) in
+        let long_count = length-take_of_le count digits (omega only (wide, few)) in
+        ends (at + 2 + place + count) it
+            (omega only (length-append (head ++ zeros ++ [ lead ]) (take count digits), long_lead, long_count))
+        ∙ append_assoc (head ++ zeros) [ lead ] (take count digits)
+
+    -- A digit, a point and more digits if there are any, and the exponent.
+    pub few_bytes : (end width : ℕ)
+        → (count ≡ 0 → end ≡ at + 1) × (0 < count → end ≡ at + 2 + count)
+        → width ≤ 3
+        → end + 2 + width ≤ 48
+    few_bytes end width end_is fits =
+        let cases : (count ≡ 0) ⊎ (0 < count) = omega only in
+        elim cases [
+          | inl none ↦ omega only (end_is.0 none, at_small, fits)
+          | inr more ↦ omega only (end_is.1 more, few, at_small, fits)
+        ]
+
+    pub exponent_put : (first end mark size x y z width : ℕ) (entry out : List ℕ)
+        → new ≡ take (at + 2) (set (set old at lead) (at + 1) 46) ++ digits ++ drop
+          (at + 2 + 16) (set (set old at lead) (at + 1) 46)
+        → (count ≡ 0 → end ≡ at + 1) × (0 < count → end ≡ at + 2 + count)
+        → (first ≤ 309 → (mark ≡ 43) × (size ≡ 309 - first)) × (309 < first → (mark ≡ 45) × (size ≡ first - 309))
+        → IsSize size entry
+        → entry ≡ [ x, y, z, width ]
+        → out ≡ set (set (set (set (set new end 101) (end + 1) mark) (end + 2) x) (end + 3) y) (end + 4) z
+        → take (end + 2 + width) out ≡ head ++ with_exponent (lead ∷ take count digits) first
+    exponent_put first end mark size x y z width entry out new_is end_is mark_is sized entry_is out_is =
+        let body : List ℕ = lead ∷ cond (eqb count 0) [] (46 ∷ take count digits) in
+        let exponent : List ℕ = cond (leb first 309) (43 ∷ of_natural (309 - first)) (45 ∷ of_natural (first - 309)) in
+        let some_in : Starts new (head ++ lead ∷ 46 ∷ digits) =
+          let point_in =
+            then_set (at + 1) 46 lead_in (omega only (length-append head [ lead ], length-head))
+              (omega only (length-set old at lead, room, at_small)) in
+          let long : length (head ++ [ lead ] ++ [ 46 ]) ≡ at + 2 =
+            omega only (length-append (head ++ [ lead ]) [ 46 ], length-append head [ lead ], length-head) in
+          subst (Starts new)
+            (ap (λ it. it ++ digits) (append_assoc head [ lead ] [ 46 ]) ∙ append_assoc head [ lead, 46 ] digits)
+            (then_put (at + 2) point_in (sym long) new_is) in
+        let long_count : length (take count digits) ≡ count = length-take_of_le count digits (omega only (wide, few)) in
+        let body_in : Starts new (head ++ body) × (end ≡ length (head ++ body)) =
+          let cases : (count ≡ 0) ⊎ (0 < count) = omega only in
+          elim cases [
+            | inl none ↦
+                let test : eqb count 0 ≡ true = grind_qf only none in
+                rw test
+                  (cut {text = head} {piece = lead ∷ 46 ∷ digits} 1 some_in,
+                    omega only (end_is.0 none, length-append head [ lead ], length-head))
+            | inr more ↦
+                let test : eqb count 0 ≡ false = grind_qf only more in
+                rw test
+                  (cut {text = head} {piece = lead ∷ 46 ∷ digits} (suc (suc count)) some_in,
+                    omega only (end_is.1 more, length-append head (lead ∷ 46 ∷ take count digits), length-head,
+                      long_count))
+          ] in
+        let exponent_is : mark ∷ of_natural size ≡ exponent =
+          let cases : (first ≤ 309) ⊎ (309 < first) = omega only in
+          elim cases [
+            | inl early ↦
+                let test : leb first 309 ≡ true = grind_qf only early in
+                let it = mark_is.0 early in rw test (ap₂ (λ m n. m ∷ of_natural n) it.0 it.1)
+            | inr late ↦
+                let test : leb first 309 ≡ false = grind_qf only late in
+                let it = mark_is.1 late in rw test (ap₂ (λ m n. m ∷ of_natural n) it.0 it.1)
+          ] in
+        let fits : width ≤ 3 = rw entry_is at sized.count in
+        let width_is : take width [ x, y, z ] ≡ of_natural size =
+          sym (take-append_of_le width [ x, y, z ] [ width ] fits) ∙ rw entry_is at sized.value in
+        let end_small : end ≤ at + 18 =
+          let cases : (count ≡ 0) ⊎ (0 < count) = omega only in
+          elim cases [ inl none ↦ omega only (end_is.0 none) | inr more ↦ omega only (end_is.1 more, few) ] in
+        let new1 = set new end 101 in
+        let new2 = set new1 (end + 1) mark in
+        let new3 = set new2 (end + 2) x in
+        let new4 = set new3 (end + 3) y in
+        let long1 : length new1 ≡ 48 = length-set new end 101 ∙ wide_new in
+        let long2 : length new2 ≡ 48 = length-set new1 (end + 1) mark ∙ long1 in
+        let long3 : length new3 ≡ 48 = length-set new2 (end + 2) x ∙ long2 in
+        let long4 : length new4 ≡ 48 = length-set new3 (end + 3) y ∙ long3 in
+        let text1 = head ++ body ++ [ 101 ] in
+        let text2 = text1 ++ [ mark ] in
+        let text3 = text2 ++ [ x ] in
+        let text4 = text3 ++ [ y ] in
+        let size1 : length text1 ≡ end + 1 = omega only (length-append (head ++ body) [ 101 ], body_in.1) in
+        let size2 : length text2 ≡ end + 2 = omega only (length-append text1 [ mark ], size1) in
+        let size3 : length text3 ≡ end + 3 = omega only (length-append text2 [ x ], size2) in
+        let size4 : length text4 ≡ end + 4 = omega only (length-append text3 [ y ], size3) in
+        let e_in = then_set end 101 body_in.0 body_in.1 (omega only (wide_new, end_small, at_small)) in
+        let mark_in = then_set (end + 1) mark e_in (sym size1) (omega only (long1, end_small, at_small)) in
+        let x_in = then_set (end + 2) x mark_in (sym size2) (omega only (long2, end_small, at_small)) in
+        let y_in = then_set (end + 3) y x_in (sym size3) (omega only (long3, end_small, at_small)) in
+        let z_in = then_set (end + 4) z y_in (sym size4) (omega only (long4, end_small, at_small)) in
+        let three : text4 ++ [ z ] ≡ text2 ++ [ x, y, z ] =
+          append_assoc text3 [ y ] [ z ] ∙ append_assoc text2 [ x ] [ y, z ] in
+        let it = cut width (subst (Starts out) three (rw (sym out_is) at z_in)) in
+        let long : length (take width [ x, y, z ]) ≡ width = length-take_of_le width [ x, y, z ] fits in
+        ends (end + 2 + width) it (omega only (length-append text2 (take width [ x, y, z ]), size2, long))
+        ∙ append_assoc text1 [ mark ] (take width [ x, y, z ])
+        ∙ append_assoc (head ++ body) [ 101 ] (mark ∷ take width [ x, y, z ])
+        ∙ append_assoc head body (101 ∷ mark ∷ take width [ x, y, z ])
+        ∙ ap (λ (tail : List ℕ). head ++ (body ++ 101 ∷ tail)) (ap (λ it. mark ∷ it) width_is ∙ exponent_is)
+        ∙ ap (λ k. head ++ (lead ∷ cond (eqb k 0) [] (46 ∷ take count digits) ++ 101 ∷ exponent)) (sym long_count)

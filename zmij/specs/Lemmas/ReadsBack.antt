@@ -1,0 +1,369 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The text of a finite float, read by the rules of Rattle's own library for texts of floats, is the same float.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Numbers.Decimal use is_numeral
+from Rattle.core.specs.Numbers.Decimal use AreDigits, minus, of_natural, value_after
+from Rattle.core.specs.Numbers.FloatDigits use halfway_above, halfway_below, last_digits
+from Rattle.core.specs.Numbers.FloatText use
+    digits_len, exponent as exponent_of, float_of, nearest, number as number_of, unsigned_float_of, without_point
+from Rattle.core.specs.Numbers.Rounding use IsNearest, IsSignificand, IsSize, scaled_bits
+from Rattle.zmij.specs use
+    digits_of, field_of, is_finite, is_plain, number, number_as, scale, shortest, text, unit, with_exponent
+from Rattle.zmij.specs.Lemmas.Library.Patterns use shape, signed, unsigned
+from Rattle.zmij.specs.Lemmas.Library.Reading use
+    IsInside, after_whole, after_whole_parts, digit_first, digits_len-append, fields_add_up, last_digits_are_last,
+    nearest_of_inside, padding_unseen, rescaled, significand_of, value-append
+from Rattle.zmij.specs.Lemmas.Library.Tens use ten_to_pos, tens_eq
+from Rattle.zmij.specs.Lemmas.Near use place_after
+from Rattle.zmij.specs.Lemmas.Shortest use shortest_is, sized
+from RattleIeee.Bits use hid, of_bits, ones, to_bits, top
+from RattleIeee.Float use Float, Format, binary32, binary64, low, prec, with_sign
+from RattleIeee.Round use round
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits, to_bits-lt
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleTriples.Tests use T
+from native.Bool use eqb, leb, ltb
+from native.Decide use dec_le
+from native.List use drop_left, length, lengths, take_left
+from native.Nat use
+    add-sub_of_le, div-add-mod', dvd-mul_right, lt_of_not-le, mod-eq-sub-mod, mod-eq_of_lt, mod-lt, mod-mod_of_dvd,
+    mul-le-mul_right, mul-pos, pow-add
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, append-nil, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- From a text to a fraction
+
+-- The text is digits and a tail that does not go on with a digit. Its value is n, whose last digit is at `place`.
+record IsSpelled (text : List ℕ) (n place : ℕ) : Type 0 where
+  whole : List ℕ
+  tail : List ℕ
+  digits : ℕ
+  up : ℕ
+  down : ℕ
+  is : text ≡ whole ++ tail
+  not_empty : whole ≢ []
+  are_digits : AreDigits whole
+  number_is : number_of text ≡ some (record { digits = digits; up = up; down = down })
+  value : digits * 10 ^ up * 10 ^ place ≡ n * 10 ^ 309 * 10 ^ down
+
+number_of_parts : (whole tail fraction rest : List ℕ) (power : ℕ × ℕ)
+    → AreDigits whole
+    → whole ≢ []
+    → AreDigits fraction
+    → digits_len tail ≡ 0
+    → without_point tail ≡ fraction ++ rest
+    → digits_len rest ≡ 0
+    → exponent_of rest ≡ some power
+    → number_of (whole ++ tail)
+      ≡ some (record {
+        digits = value_after 0 (whole ++ fraction);
+        up = power.0;
+        down = length fraction + power.1;
+      })
+number_of_parts whole tail fraction rest power whole_digits not_empty fraction_digits ends parted ends' power_is =
+    let before : digits_len (whole ++ tail) ≡ length whole =
+      omega only (digits_len-append whole tail whole_digits, ends) in
+    let after : digits_len (fraction ++ rest) ≡ length fraction =
+      omega only (digits_len-append fraction rest fraction_digits, ends') in
+    let some_digit : ltb 0 (length whole + length fraction) ≡ true = grind only (lengths, not_empty) in
+    rw (before, take_left whole tail, drop_left whole tail, parted)
+      (rw (after, take_left fraction rest, drop_left fraction rest, some_digit, power_is) refl)
+
+-- Without an exponent. A whole number has `.0` at its end.
+plain_spelled : (n place : ℕ) → IsSpelled (number_as true n place) n place
+plain_spelled n place =
+    let padded = n * 10 ^ (309 - place) in
+    let places = place - 309 in
+    let front = of_natural (padded / 10 ^ places) in
+    let whole = is_numeral (padded / 10 ^ places) in
+    let cases : (place ≤ 309) ⊎ (309 < place) = omega only in
+    elim cases [
+      | inl early ↦
+          let none : places ≡ 0 = omega only early in
+          let test : leb place 309 ≡ true = grind_qf only early in
+          let value : value_after 0 (front ++ [ 48 ]) ≡ padded * 10 =
+            value-append front [ 48 ] ∙ omega only (whole.2, ap (λ p. padded / 10 ^ p) none) in
+          let same : number_as true n place ≡ front ++ [ 46, 48 ] =
+            rw (none, test) (ap (λ it. it ++ [ 46, 48 ]) (append-nil _)) in
+          record {
+            whole = front;
+            tail = [ 46, 48 ];
+            digits = padded * 10;
+            up = 0;
+            down = 1;
+            is = same;
+            not_empty = whole.0;
+            are_digits = whole.1;
+            number_is =
+              ap number_of same
+              ∙ number_of_parts front [ 46, 48 ] [ 48 ] [] (0, 0) whole.1 whole.0 (omega only) refl refl refl refl
+              ∙ ap (λ it. some (record { digits = it; up = 0; down = 1 })) value;
+            value = omega only (tens_eq n (309 - place) place 309 0 (omega only early));
+          }
+      | inr late ↦
+          let test : leb place 309 ≡ false = grind_qf only late in
+          let last = last_digits_are_last places padded in
+          let parts = after_whole_parts places padded in
+          let value : value_after 0 (front ++ last_digits places padded) ≡ padded =
+            rw (value-append front (last_digits places padded), whole.2, last.len) last.value in
+          let same : number_as true n place ≡ front ++ after_whole places padded =
+            rw test (append-nil _ ∙ ap (λ it. front ++ it) (padding_unseen n place)) in
+          let parted = parts.1 ∙ sym (append-nil (last_digits places padded)) in
+          let down : length (last_digits places padded) + 0 ≡ places = omega only last.len in
+          record {
+            whole = front;
+            tail = after_whole places padded;
+            digits = padded;
+            up = 0;
+            down = places;
+            is = same;
+            not_empty = whole.0;
+            are_digits = whole.1;
+            number_is =
+              ap number_of same
+              ∙ number_of_parts front (after_whole places padded) (last_digits places padded) [] (0, 0) whole.1 whole.0
+                  last.are_digits parts.0 parted refl refl
+              ∙ ap₂ (λ it at. some (record { digits = it; up = 0; down = at })) value down;
+            value = omega only (tens_eq n (309 - place) place 309 places (omega only late));
+          }
+    ]
+
+-- With an exponent.
+abbrev exponent_text : (first : ℕ) → List ℕ
+exponent_text first = 101 ∷ cond (leb first 309) (43 ∷ of_natural (309 - first)) (minus ∷ of_natural (first - 309))
+
+abbrev power_of : (first : ℕ) → ℕ × ℕ
+power_of first = cond (leb first 309) (309 - first, 0) (0, first - 309)
+
+all_digits : (digits : List ℕ) → AreDigits digits → digits_len digits ≡ length digits
+all_digits digits are_digits = omega only (rw append-nil at (digits_len-append digits [] are_digits))
+
+some_digits : (digits : List ℕ) → digits ≢ [] → ltb 0 (length digits) ≡ true
+some_digits [] never = absurd (never refl)
+some_digits (_ ∷ _) _ = grind_qf only
+
+exponent_is : (first : ℕ)
+    → (digits_len (exponent_text first) ≡ 0) × (without_point (exponent_text first) ≡ exponent_text first)
+      × (exponent_of (exponent_text first) ≡ some (power_of first))
+exponent_is first = (refl, refl, go (leb first 309))
+  where
+    go : (early : Bool)
+        → exponent_of (101 ∷ cond early (43 ∷ of_natural (309 - first)) (minus ∷ of_natural (first - 309)))
+          ≡ some (cond early (309 - first, 0) (0, first - 309))
+    go true =
+        let it = is_numeral (309 - first) in
+        rw (some_digits _ it.0, all_digits _ it.1, it.2) (grind_qf only)
+    go false =
+        let it = is_numeral (first - 309) in
+        rw (some_digits _ it.0, all_digits _ it.1, it.2) (grind_qf only)
+
+power_sum : (first place count : ℕ)
+    → first + count ≡ place
+    → (power_of first).0 + place ≡ 309 + (count + (power_of first).1)
+power_sum first place count sum =
+    let cases : (first ≤ 309) ⊎ (309 < first) = omega only in
+    elim cases [
+      | inl early ↦ let test : leb first 309 ≡ true = grind_qf only early in rw test (omega only (early, sum))
+      | inr late ↦ let test : leb first 309 ≡ false = grind_qf only late in rw test (omega only (late, sum))
+    ]
+
+-- One digit has no point after it.
+tail_is : (rest after : List ℕ)
+    → digits_len after ≡ 0
+    → without_point after ≡ after
+    → let tail = cond (eqb (length rest) 0) [] (46 ∷ rest) ++ after in
+      (digits_len tail ≡ 0) × (without_point tail ≡ rest ++ after)
+tail_is [] _ none same = (none, same)
+tail_is (_ ∷ rest) after _ _ =
+    let test : eqb (suc (length rest)) 0 ≡ false = grind_qf only in rw test (refl, refl)
+
+exponent_spelled : (n place : ℕ) → length (of_natural n) ≤ place + 1 → IsSpelled (number_as false n place) n place
+exponent_spelled n place fits = go (of_natural n) (place + 1 - length (of_natural n)) refl (omega only fits)
+  where
+    go : (ds : List ℕ) (first : ℕ)
+        → of_natural n ≡ ds
+        → first + length (of_natural n) ≡ place + 1
+        → IsSpelled (with_exponent ds first) n place
+    go [] _ same _ = absurd ((is_numeral n).0 same)
+    go (lead ∷ rest) first same ends =
+        let whole = is_numeral n in
+        let after = exponent_is first in
+        let tail = tail_is rest (exponent_text first) after.0 after.1 in
+        let digits : AreDigits (lead ∷ rest) = subst AreDigits same whole.1 in
+        let size : length (of_natural n) ≡ suc (length rest) = ap length same in
+        let value : value_after 0 (lead ∷ rest) ≡ n = ap (value_after 0) (sym same) ∙ whole.2 in
+        let power = power_of first in
+        let sum : power.0 + place ≡ 309 + (length rest + power.1) =
+          power_sum first place (length rest) (omega only (size, ends)) in
+        record {
+          whole = [ lead ];
+          tail = cond (eqb (length rest) 0) [] (46 ∷ rest) ++ exponent_text first;
+          digits = n;
+          up = power.0;
+          down = length rest + power.1;
+          is = refl;
+          not_empty = λ never. absurd (cc only never);
+          are_digits = (digits.0, tt);
+          number_is =
+              number_of_parts [ lead ] (cond (eqb (length rest) 0) [] (46 ∷ rest) ++ exponent_text first) rest
+                (exponent_text first) power (digits.0, tt) (λ never. absurd (cc only never)) digits.1 tail.0
+                tail.1 after.0 after.2
+              ∙ ap (λ it. some (record { digits = it; up = power.0; down = length rest + power.1 })) value;
+          value = tens_eq n power.0 place 309 (length rest + power.1) sum;
+        }
+
+number_spelled : (f : Format) (n place : ℕ) → length (of_natural n) ≤ place + 1 → IsSpelled (number f n place) n place
+number_spelled f n place fits = go (is_plain f (place + 1 - length (of_natural n)))
+  where
+    go : (plain : Bool) → IsSpelled (number_as plain n place) n place
+    go true = plain_spelled n place
+    go false = exponent_spelled n place fits
+
+mod _ (f : Format) (text : List ℕ) (n place : ℕ) (it : IsSpelled text n place) where
+  abbrev rounded : Float
+  rounded = round f false (it.digits * 10 ^ it.up) (10 ^ it.down)
+
+  unsigned_value : unsigned_float_of f text ≡ some rounded
+  unfolding nearest
+  unsigned_value = rw it.number_is refl
+
+  positive_value : float_of f text ≡ some (with_sign false rounded)
+  unfolding float_of
+  positive_value =
+      let plain = rw (← it.is) at (digit_first it.whole it.tail it.not_empty it.are_digits) in
+      rw (plain.0, plain.1, unsigned_value) refl
+
+  negative_value : float_of f (minus ∷ text) ≡ some (with_sign true rounded)
+  unfolding float_of
+  negative_value = rw unsigned_value refl
+
+-- ---- The float
+
+-- The digits count in quarters of 2 ^ -1074 in either format. This counts the same ends in quarters of the format's own
+-- least float, 2 ^ -least, with the text's fraction.
+as_fraction : {lo hi edge : ℕ} (n place k least digits den : ℕ)
+    → edge ≤ 1
+    → least ≤ 1074
+    → 0 < den
+    → digits * 10 ^ place ≡ n * 10 ^ 309 * den
+    → IsInside lo hi edge (scale (k + (1074 - least)) place) (n * unit)
+    → IsInside lo hi edge (den * 2 ^ k) (4 * (digits * 2 ^ least))
+as_fraction n place k least digits den bit bound den_pos value between =
+    let gap = 1074 - least in
+    let twos : 2 ^ least * 2 ^ gap ≡ 2 ^ 1074 = rw (← pow-add 2 least gap, add-sub_of_le bound) refl in
+    rescaled (den * 2 ^ k) (4 * (digits * 2 ^ least)) (2 ^ gap * 10 ^ place) den bit
+      (mul-pos (omega only) (ten_to_pos place)) den_pos
+      (rw (pow-add 2 k gap) (omega only))
+      (omega only
+        (ap (λ power. 4 * power * (digits * 10 ^ place)) twos, ap (λ it. 4 * 2 ^ 1074 * it) value))
+      between
+
+none_below : (is_narrow : Bool) → halfway_below 0 is_narrow ≡ 0
+none_below true = omega only
+none_below false = omega only
+
+-- The shortest digits lie between the halfway points, also for 0.
+digits_inside : (m : ℕ) (is_narrow : Bool) (twos : ℕ)
+    → m < 2 ^ 53
+    → twos < 2047
+    → let it = shortest m is_narrow twos in
+      IsInside (halfway_below m is_narrow) (halfway_above m) (m % 2) (scale twos it.1) (it.0 * unit)
+      × (length (of_natural it.0) ≤ it.1 + 1)
+unfolding shortest
+digits_inside zero is_narrow twos _ _ =
+    let none : halfway_below 0 is_narrow * scale twos 309 ≡ 0 =
+      ap (λ lo. lo * scale twos 309) (none_below is_narrow) ∙ omega only in
+    let one : length (of_natural 0) ≡ 1 = refl in
+    (record { from = omega only none; to = omega only }, omega only one)
+digits_inside (suc j) is_narrow twos small few =
+    let it = shortest (suc j) is_narrow twos in
+    let inside = (shortest_is (suc j) is_narrow twos (omega only) small few).reads_back in
+    let size = length (of_natural it.0) in
+    let digits = sized it.0 it.0 (omega only) in
+    let cases : (it.0 ≡ 0) ⊎ (0 < it.0) = omega only in
+    (record { from = inside.from; to = inside.to }, elim cases [
+      | inl empty ↦ let one : size ≡ 1 = ap (λ n. length (of_natural n)) empty in omega only one
+      | inr pos ↦ omega only (place_after (suc j) is_narrow twos it.1 it.0 (size - 1) small few inside (digits.2 pos))
+    ])
+
+few_twos : (f : Format) (field : ℕ) → field < ones f → field - 1 + (1074 - low f) < 2047
+few_twos binary32 _ finite = omega only finite
+few_twos binary64 _ finite = omega only finite
+
+small_enough : (f : Format) (m : ℕ) → m < 2 ^ prec f → m < 2 ^ 53
+small_enough binary32 _ small = omega only small
+small_enough binary64 _ small = omega only small
+
+field_below : (f : Format) (bits : ℕ) → is_finite f bits ≡ true → field_of f bits < ones f
+field_below binary32 bits finite = grind_qf only finite
+field_below binary64 bits finite = grind_qf only finite
+
+rounds_back : (f : Format) (field fraction : ℕ)
+    → field < ones f
+    → fraction < hid f
+    → let it = shortest
+      (significand_of f field fraction) (eqb fraction 0 && ltb 1 field) (field - 1 + (1074 - low f)) in
+      IsSpelled (number f it.0 it.1) it.0 it.1
+      × ((spelled : IsSpelled (number f it.0 it.1) it.0 it.1)
+        → IsNearest f (spelled.digits * 10 ^ spelled.up) (10 ^ spelled.down) (field * hid f + fraction))
+rounds_back f field fraction finite short =
+    let m = significand_of f field fraction in
+    let is_narrow = eqb fraction 0 && ltb 1 field in
+    let twos = field - 1 + (1074 - low f) in
+    let it = shortest m is_narrow twos in
+    let significand : IsSignificand f m (field - 1) = grind_qf only (short, (shape f).twice) in
+    let inside = digits_inside m is_narrow twos (small_enough f m significand.fits) (few_twos f field finite) in
+    let bits : scaled_bits f m (field - 1) ≡ field * hid f + fraction =
+      omega only (fields_add_up f field fraction, short, mul-le-mul_right (hid f) finite) in
+    (number_spelled f it.0 it.1 inside.1, λ spelled.
+      rw bits at (
+        nearest_of_inside f (spelled.digits * 10 ^ spelled.up) (10 ^ spelled.down) (ten_to_pos spelled.down) is_narrow m
+          (field - 1) (grind_qf only) significand (omega only (finite, (shape f).field, (shape f).range))
+          (as_fraction it.0 it.1 (field - 1) (low f) (spelled.digits * 10 ^ spelled.up) (10 ^ spelled.down) (omega only)
+            (shape f).least.1 (ten_to_pos spelled.down) spelled.value inside.0)))
+
+pub text_reads_back : (format : Format) (bits : ℕ)
+    → bits < 2 * top format
+    → is_finite format bits ≡ true
+    → float_of format (text format bits) ≡ some (of_bits format bits)
+unfolding text IsNearest IsSize
+text_reads_back f bits fits finite =
+    let size = bits % top f in
+    let field = size / hid f in
+    let fraction = bits % hid f in
+    let fields : field * hid f + fraction ≡ size =
+      rw (← mod-mod_of_dvd (hid f) bits (dvd-mul_right (hid f) (suc (ones f)))) (div-add-mod' size (hid f)) in
+    let below : field < ones f = field_below f bits finite in
+    let it = digits_of f bits in
+    let both = rounds_back f field fraction below (mod-lt bits (omega only)) in
+    let spelled : IsSpelled (number f it.0 it.1) it.0 it.1 = both.0 in
+    let back = rw fields at (both.1 spelled) in
+    elim (dec_le (top f) bits) [
+      | no unset ↦
+          let positive : bits < top f = lt_of_not-le unset in
+          let no_sign : ltb bits (top f) ≡ true = grind_qf only positive in
+          let same : size ≡ bits = mod-eq_of_lt positive in
+          rw (finite, no_sign)
+            (positive_value f _ it.0 it.1 spelled ∙ cc only (back.0, unsigned f size back.1, ap (of_bits f) same))
+      | yes negative ↦
+          let sign : ltb bits (top f) ≡ false = grind_qf only negative in
+          let once : bits - top f < top f = omega only (negative, fits) in
+          let same : top f + size ≡ bits = omega only (negative, mod-eq-sub-mod negative, mod-eq_of_lt once) in
+          rw (finite, sign)
+            (negative_value f _ it.0 it.1 spelled ∙ cc only (back.0, signed f size back.1, ap (of_bits f) same))
+    ]
+
+-- The same for a float. An f32 and an f64 fit their format.
+pub reads_back : (format : Format) (x : Float)
+    → T (fits format x)
+    → is_finite format (to_bits format x) ≡ true
+    → float_of format (text format (to_bits format x)) ≡ some x
+reads_back format x fitting finite =
+    text_reads_back format (to_bits format x) (to_bits-lt format x fitting) finite
+    ∙ ap some (of_bits-to_bits format x fitting)

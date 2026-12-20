@@ -1,0 +1,26 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use read_again-returns-goal
+from Rattle.core.specs.Numbers.FloatText use float_of
+from Rattle.zmij.specs use binary64
+from Rattle.zmij.specs.Lemmas.ReadsBack use reads_back
+from std.List use append-nil, append_assoc
+from std.Logic use inl, inr
+from std.Path use ap, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub read_again-returns {𝓁} : read_again-returns-goal {𝓁}
+read_again-returns known =
+    let same = ap (float_of binary64) known.format.ensures.value in
+    let back = reads_back binary64 known.args.value known.ranges.value.0 known.requires in
+    let read = (known.parse.ensures.value known.args.value).1 (same ∙ back) in
+    elim known.match-parse.branch [
+      | inl way ↦ cc only (way.in-Ok.is, way.value-is, read)
+      | inr way ↦ absurd (cc only (way.in-Err.is, read))
+    ]

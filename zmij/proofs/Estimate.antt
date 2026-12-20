@@ -1,0 +1,306 @@
+-- Copyright 2026 The zmij-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The fast way to the digits. One product with a power of ten, of which 128 bits are kept, is less than 2 of its last
+-- bit too low. If the halfway points are further away than that, then it settles the digits.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.FloatDigits use halfway_above, halfway_below
+from Rattle.core.specs.Numbers.Powers use IsRow, power_den, power_num, power_scale
+from Rattle.zmij.specs.Lemmas.Near use
+    longer, place_after, scale_later, scale_pos, shortest_after, shortest_before, ten_pos, two_pos, unit_pos
+from Rattle.zmij.specs use scale, unit
+from Rattle.zmij.specs.Steps use Found, Inside
+from RattleIeee.Arithmetic use closest
+from native.Nat use
+    div-add-mod', div-eq_of_lt-le, div-mul-le_self, le_of_mul-le-mul_right, lt-div-mul-add, lt_of_mul-lt-mul_right,
+    mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, pow-add, pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- Less than a half away from n, on either side.
+pub closest_is : (y u n : ℕ) → 2 * n * u < 2 * y + u → 2 * y < (2 * n + 1) * u → closest y u ≡ n
+closest_is y u n over under =
+    let parts = div-add-mod' y u in
+    let cases : (n * u ≤ y) ⊎ (y < n * u) = omega only in
+    elim cases [
+      | inl reached ↦
+          let whole : y / u ≡ n = div-eq_of_lt-le u reached (omega only under) in
+          let rest : n * u + y % u ≡ y = rw whole at parts in
+          let less : y % u * 2 < u = omega only (rest, under) in
+          rw whole (grind_qf only less)
+      | inr short ↦ before n over short
+    ]
+  where
+    before : (n : ℕ) → 2 * n * u < 2 * y + u → y < n * u → closest y u ≡ n
+    before zero _ short = absurd (omega only short)
+    before (suc p) over short =
+        let whole : y / u ≡ p = div-eq_of_lt-le u (omega only over) (omega only short) in
+        let rest : p * u + y % u ≡ y = rw whole at (div-add-mod' y u) in
+        let more : u < y % u * 2 = omega only (rest, over) in
+        rw whole (grind_qf only more)
+
+-- ---- The row and the product
+
+-- A row is the scale of the place, times a power of two and cut off.
+pub row_is : (twos place row gap : ℕ)
+    → IsRow (place + 33) row
+    → twos + power_scale (place + 33) ≡ 2209 + gap
+    → gap ≤ 3
+    → (row * unit ≤ scale twos place * 2 ^ (133 - gap)) × (scale twos place * 2 ^ (133 - gap) < (row + 1) * unit)
+row_is twos place row gap r sum few =
+    let q = place + 33 in
+    let x = scale twos place * 2 ^ (133 - gap) in
+    let den = power_den q in
+    let some : 0 < den = mul-pos (ten_pos (342 - q)) (two_pos (power_scale q)) in
+    let tens : 10 ^ (q - 342) * 10 ^ 309 ≡ 10 ^ place * 10 ^ (342 - q) =
+      sym (pow-add 10 (q - 342) 309)
+      ∙ ap (λ i. 10 ^ i) {x = q - 342 + 309} {y = place + (342 - q)} (omega only)
+      ∙ pow-add 10 place (342 - q) in
+    let all : 1076 + 1266 ≡ twos + (133 - gap) + power_scale q = omega only (sum, few) in
+    let halves : 2 ^ 1076 * 2 ^ 1266 ≡ 2 ^ twos * 2 ^ (133 - gap) * 2 ^ power_scale q =
+      sym (pow-add 2 1076 1266)
+      ∙ ap (λ i. 2 ^ i) all
+      ∙ rw (pow-add 2 (twos + (133 - gap)) (power_scale q), pow-add 2 twos (133 - gap)) refl in
+    let cross : power_num q * unit ≡ x * den = omega only (ap₂ ◌*◌ tens halves) in
+    (le_of_mul-le-mul_right (omega only (cross, mul-le-mul_right unit r.from)) some,
+      lt_of_mul-lt-mul_right den (omega only (cross, mul-lt-mul_of_pos_right r.below unit_pos)))
+
+-- In steps of 2 ^ -64 at this place, where `digits` is the product without its last 11 bits: the float, and the way
+-- to the point above it.
+pub record Estimated (m twos place digits above : ℕ) : Type 0 where
+  pub from : digits * unit ≤ 4 * m * scale twos place * 2 ^ 64
+  pub below : 4 * m * scale twos place * 2 ^ 64 < (digits + 2) * unit
+  pub half_from : above * unit ≤ 2 * scale twos place * 2 ^ 64
+  pub half_below : 2 * scale twos place * 2 ^ 64 < (above + 1) * unit
+  pub wide : 2 ^ 59 ≤ above
+
+pub estimated : (m twos place row gap product : ℕ)
+    → IsRow (place + 33) row
+    → twos + power_scale (place + 33) ≡ 2209 + gap
+    → gap ≤ 3
+    → m * 2 ^ (gap + 8) < 2 ^ 64
+    → product ≡ row * (m * 2 ^ (gap + 8)) / 2 ^ 64
+    → Estimated m twos place (product / 2 ^ 11) (row / 2 ^ 64 / 2 ^ (4 - gap))
+estimated m twos place row gap product r sum few small is =
+    let s = scale twos place in
+    let ends = row_is twos place row gap r sum few in
+    let x = m * 2 ^ (gap + 8) in
+    let powers : 2 ^ (133 - gap) * 2 ^ (gap + 8) ≡ 2 ^ 141 =
+      sym (pow-add 2 (133 - gap) (gap + 8)) ∙ ap (λ i. 2 ^ i) {x = 133 - gap + (gap + 8)} {y = 141} (omega only few) in
+    let value : s * 2 ^ (133 - gap) * x ≡ 4 * m * s * 2 ^ 64 * 2 ^ 11 * 2 ^ 64 =
+      omega only (ap (λ p. s * m * p) powers) in
+    let cut : product * 2 ^ 64 ≤ row * x × row * x + x < (product + 2) * 2 ^ 64 =
+      (omega only is, omega only (is, small)) in
+    let low : product * unit ≤ 4 * m * s * 2 ^ 64 * 2 ^ 11 =
+      le_of_mul-le-mul_right {k = 2 ^ 64}
+          (omega only (value, mul-le-mul_right unit cut.0, mul-le-mul_left x ends.0)) (omega only) in
+    let high : 4 * m * s * 2 ^ 64 * 2 ^ 11 < (product + 2) * unit =
+      lt_of_mul-lt-mul_right (2 ^ 64)
+        (omega only (value, mul-lt-mul_of_pos_right cut.1 unit_pos, mul-le-mul_left x ends.1)) in
+    let high_word = row / 2 ^ 64 in
+    let part = 2 ^ (4 - gap) in
+    let top = high_word / part in
+    let some : 0 < part = two_pos (4 - gap) in
+    let parts : 2 ^ (133 - gap) ≡ part * 2 ^ 129 =
+      ap (λ i. 2 ^ i) {x = 133 - gap} {y = 4 - gap + 129} (omega only few) ∙ pow-add 2 (4 - gap) 129 in
+    let under : top * part ≤ high_word = div-mul-le_self high_word part in
+    let over : high_word < (top + 1) * part = omega only (lt-div-mul-add {a = high_word} some) in
+    let few_parts : part ≤ 2 ^ 4 = pow-le-pow_right (omega only) {i = 4 - gap} {j = 4} (omega only) in
+    record {
+      from = omega only (div-mul-le_self product (2 ^ 11), low,
+          mul-le-mul_right {m = product / 2 ^ 11 * 2 ^ 11} {n = product} unit (omega only));
+      below = omega only (high,
+          mul-le-mul_right {m = product + 2} {n = (product / 2 ^ 11 + 2) * 2 ^ 11} unit (omega only));
+      half_from = le_of_mul-le-mul_right {k = part}
+        (omega only (ends.0, ap (λ i. s * i) parts,
+          mul-le-mul_right {m = top * part * 2 ^ 64} {n = row} unit (omega only under))) some;
+      half_below = lt_of_mul-lt-mul_right part
+        (omega only (ends.1, ap (λ i. s * i) parts,
+          mul-le-mul_right {m = row + 1} {n = (top + 1) * part * 2 ^ 64} unit (omega only over)));
+      wide = omega only (lt_of_mul-lt-mul_right part {m = 2 ^ 59} {n = top + 1}
+        (omega only (r.top, over, few_parts, mul-le-mul_left (2 ^ 59) few_parts)));
+    }
+
+-- ---- What it settles
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos place digits above : ℕ)
+    (it : Estimated m twos place digits above) where
+  abbrev below : ℕ
+  below = cond is_narrow (above / 2) above
+
+  abbrev whole : ℕ
+  whole = digits / 2 ^ 64
+
+  abbrev fraction : ℕ
+  fraction = digits % 2 ^ 64
+
+  value : ℕ
+  value = 4 * m * scale twos place * 2 ^ 64
+
+  -- The way to the point below the float.
+  back : ℕ
+  back = cond is_narrow 1 2 * scale twos place * 2 ^ 64
+
+  back_is : (below * unit ≤ back) × (back < (below + 1) * unit) × (2 ^ 58 ≤ below)
+  unfolding back
+  back_is = cases is_narrow
+    where
+      cases : (way : Bool)
+          → (cond way (above / 2) above * unit ≤ cond way 1 2 * scale twos place * 2 ^ 64)
+            × (cond way 1 2 * scale twos place * 2 ^ 64 < (cond way (above / 2) above + 1) * unit)
+            × (2 ^ 58 ≤ cond way (above / 2) above)
+      cases true = (omega only (it.half_from, mul-le-mul_right {m = above / 2 * 2} {n = above} unit (omega only)),
+        omega only (it.half_below, mul-le-mul_right {m = above + 1} {n = (above / 2 + 1) * 2} unit (omega only)),
+          omega only it.wide)
+      cases false = (it.half_from, it.half_below, omega only it.wide)
+
+  mod _ (m_pos : 0 < m) where
+    low : ℕ
+    low = halfway_below m is_narrow * scale twos place
+
+    high : ℕ
+    high = halfway_above m * scale twos place
+
+    low_is : low * 2 ^ 64 + back ≡ value
+    unfolding low back value
+    low_is =
+        let parts : halfway_below m is_narrow + cond is_narrow 1 2 ≡ 4 * m = grind_qf only m_pos in
+        omega only (ap (λ x. x * scale twos place) parts)
+
+    high_is : high * 2 ^ 64 ≡ value + 2 * scale twos place * 2 ^ 64
+    unfolding high value
+    high_is = omega only
+
+    parts : digits ≡ whole * 2 ^ 64 + fraction
+    parts = omega only
+
+    inside : (n : ℕ) → low * 2 ^ 64 < n * unit * 2 ^ 64 → n * unit * 2 ^ 64 < high * 2 ^ 64
+          → Inside m is_narrow twos place n
+    unfolding low high
+    inside n under over =
+        let from : halfway_below m is_narrow * scale twos place < n * unit = lt_of_mul-lt-mul_right (2 ^ 64) under in
+        let to : n * unit < halfway_above m * scale twos place = lt_of_mul-lt-mul_right (2 ^ 64) over in
+        record { from = omega only from; to = omega only to }
+
+    -- The whole part is above the lower point.
+    pub down : fraction + 2 ≤ below → Inside m is_narrow twos place whole
+    unfolding value
+    down near = inside whole
+      (omega only (it.below, low_is, back_is.0, parts, mul-le-mul_right unit near))
+      (omega only (it.from, high_is, parts,
+          mul-pos {m = scale twos place} {n = 2 ^ 64} (scale_pos twos place) (omega only)))
+
+    -- The next whole number is below the upper point.
+    pub up : 2 ^ 64 < fraction + above → Inside m is_narrow twos place (whole + 1)
+    unfolding value
+    up near = inside (whole + 1)
+      (omega only (it.below, low_is, back_is.0, parts, mul-le-mul_right unit back_is.2))
+      (omega only (it.from, high_is, it.half_from, parts, mul-lt-mul_of_pos_right near unit_pos))
+
+    -- Neither is.
+    pub neither : below + 2 ≤ fraction → fraction + above + 4 ≤ 2 ^ 64 → (n : ℕ) → ¬ Inside m is_narrow twos place n
+    unfolding value low high
+    neither past short n other =
+        let cases : (n ≤ whole) ⊎ (whole + 1 ≤ n) = omega only in
+        elim cases [
+          | inl before ↦
+              let least : n * unit * 2 ^ 64 ≤ whole * unit * 2 ^ 64 =
+                mul-le-mul_right (2 ^ 64) (mul-le-mul_right unit before) in
+              omega only (other.from, least, it.from, low_is, back_is.1, parts, mul-le-mul_right unit past)
+          | inr after ↦
+              let most : (whole + 1) * unit * 2 ^ 64 ≤ n * unit * 2 ^ 64 =
+                mul-le-mul_right (2 ^ 64) (mul-le-mul_right unit after) in
+              omega only (other.to, most, it.below, high_is, it.half_below, parts, mul-le-mul_right unit short)
+        ]
+
+    -- One more digit is the nearest, if what is left of it is clearly not a half.
+    pub one_more : (digit left : ℕ)
+        → is_narrow ≡ false
+        → unit ≤ 4 * scale twos (place + 1)
+        → fraction * 10 + 2 ^ 63 ≡ digit * 2 ^ 64 + left
+        → 0 < left
+        → left + 20 ≤ 2 ^ 64
+        → let n = whole * 10 + digit in
+          Inside m is_narrow twos (place + 1) n × (closest (4 * m * scale twos (place + 1)) unit ≡ n)
+    unfolding value
+    one_more digit left wide fine is some clear =
+        let n = whole * 10 + digit in
+        let finer : scale twos (place + 1) ≡ scale twos place * 10 = scale_later twos place 1 in
+        let y = 4 * m * scale twos (place + 1) in
+        let tens : y * 2 ^ 64 ≡ value * 10 = omega only finer in
+        let all : digits * 10 + 2 ^ 63 ≡ n * 2 ^ 64 + left = omega only (parts, is) in
+        let over : 2 * n * unit < 2 * y + unit =
+          lt_of_mul-lt-mul_right (2 ^ 64)
+            (omega only (it.from, tens, ap (λ x. x * unit) all, mul-lt-mul_of_pos_right some unit_pos)) in
+        let under : 2 * y < (2 * n + 1) * unit =
+          lt_of_mul-lt-mul_right (2 ^ 64)
+            (omega only (it.below, tens, ap (λ x. x * unit) all, mul-le-mul_right unit clear)) in
+        let end : halfway_below m is_narrow * scale twos (place + 1) + 2 * scale twos (place + 1) ≡ y =
+          let four : halfway_below m is_narrow + 2 ≡ 4 * m = grind_qf only (wide, m_pos) in
+          omega only (ap (λ x. x * scale twos (place + 1)) four) in
+        (record { from = omega only (end, under, fine); to = omega only (over, fine) }, closest_is y unit n over under)
+
+-- ---- The digits
+
+-- A number above 0 without the zeros at its end. The first argument only bounds the search.
+pub strip : (fuel n : ℕ) → n ≤ fuel → 0 < n → (digits zeros : ℕ) × (digits * 10 ^ zeros ≡ n) × (0 < digits % 10)
+strip zero n small some = absurd (omega only (small, some))
+strip (suc fuel) n small some =
+    let cases : (0 < n % 10) ⊎ (n ≡ n / 10 * 10) = omega only in
+    elim cases [
+      | inl ends ↦ (n, zero, omega only, ends)
+      | inr empty ↦
+          let it = strip fuel (n / 10) (omega only (small, some)) (omega only (some, empty)) in
+          (it.0, suc it.1, omega only (it.2, empty), it.3)
+    ]
+
+mod _ (m : ℕ) (is_narrow : Bool) (twos place : ℕ) (m_pos : 0 < m) (small : m < 2 ^ 53) (few : twos < 2047) where
+  -- A whole number at the coarse place, with one more zero.
+  pub found_whole : (n : ℕ)
+      → place < 1399
+      → 4 * scale twos place < unit
+      → Inside m is_narrow twos place n
+      → Found m is_narrow twos (n * 10) (place + 1)
+  found_whole n early coarse it =
+      let some : 0 < n =
+        let low : 0 < halfway_below m is_narrow * scale twos place =
+          mul-pos (grind_qf only m_pos) (scale_pos twos place) in
+        omega only (low, it.from) in
+      let found = strip n n (omega only) some in
+      let digits = found.0 in
+      let zeros = found.1 in
+      let size : 10 ^ zeros ≤ n =
+        omega only (found.2, mul-le-mul_right {m = 1} {n = digits} (10 ^ zeros) (omega only found.3)) in
+      let late = place_after m is_narrow twos place n zeros small few it size in
+      let sum : place - zeros + zeros ≡ place = omega only late in
+      record {
+        digits = digits;
+        zeros = suc zeros;
+        padded = omega only found.2;
+        ends = found.3;
+        shortest_is =
+            shortest_before m is_narrow twos m_pos (place - zeros) zeros digits
+              (omega only (early, sum)) (rw sum coarse)
+              (rw (sum, found.2) it) found.3
+            ∙ ap (λ (p : ℕ). (digits, p)) {x = place - zeros} {y = place + 1 - suc zeros} (omega only);
+        inside = longer m is_narrow twos {place = place} {n = n} 1 it;
+      }
+
+  pub found_digit : (n : ℕ)
+      → place < 1399
+      → ((c : ℕ) → ¬ Inside m is_narrow twos place c)
+      → Inside m is_narrow twos (place + 1) n
+      → closest (4 * m * scale twos (place + 1)) unit ≡ n
+      → Found m is_narrow twos n (place + 1)
+  found_digit n early none here near =
+      let it = shortest_after m is_narrow twos m_pos place n early none here near in
+      record {
+        digits = n;
+        zeros = 0;
+        padded = omega only;
+        ends = it.1;
+        shortest_is = it.0 ∙ ap (λ (p : ℕ). (n, p)) {x = place + 1} {y = place + 1 - 0} (omega only);
+        inside = here;
+      }
